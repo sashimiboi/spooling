@@ -194,7 +194,7 @@ def test_push_success_exits_zero(logged_in, server, monkeypatch):
     assert "POST /v1/sessions/batch" in server.handler.seen
 
 
-FULL = {"detail": "The Free plan allows 500 sessions per workspace. Delete old ones with `spooling cloud delete`, or upgrade at https://app.spooling.ai/settings?tab=billing"}
+FULL = {"detail": "The Free plan allows 200 sessions per workspace. Delete old ones with `spooling cloud delete`, or upgrade at https://app.spooling.ai/settings?tab=billing"}
 
 
 def test_a_full_free_workspace_gets_a_clear_message_and_a_nonzero_exit(logged_in, server, monkeypatch):

@@ -453,12 +453,12 @@ spooling push --dry-run       # show what would be pushed
 
 #### When a Free workspace is full
 
-The Free plan caps each workspace (500 sessions, 100,000 messages, 5,000 traces). When a push would go past a cap the server answers
+The Free plan caps each workspace (200 sessions, 25,000 messages, 5,000 traces). When a push would go past a cap the server answers
 `402`, and `spooling push` stops with a clear message and a non-zero exit code:
 
 ```
 Free plan limit reached: this workspace can't take more on the Free plan.
-  The Free plan allows 500 sessions per workspace. Delete old ones with `spooling cloud delete`, or upgrade at https://app.spooling.ai/settings?tab=billing
+  The Free plan allows 200 sessions per workspace. Delete old ones with `spooling cloud delete`, or upgrade at https://app.spooling.ai/settings?tab=billing
   Nothing already pushed was removed; the rest of this push was not sent.
 ```
 
