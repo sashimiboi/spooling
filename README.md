@@ -2,7 +2,7 @@
 
 Local session tracker and semantic search for AI coding assistants.
 
-Track your AI coding sessions across **Claude Code**, **OpenAI Codex CLI**, **GitHub Copilot**, **Cursor**, **Windsurf**, **Kiro**, **Google Antigravity**, and **opencode**, all in one place. Get usage stats, cost estimates, per-provider breakdowns, semantic search, and a built-in AI chat agent to explore your history.
+Track your AI coding sessions across **Claude Code**, **OpenAI Codex CLI**, **GitHub Copilot**, **Cursor**, **Windsurf**, **Kiro**, **Google Antigravity**, and **opencode**, all in one place. Get usage stats, cost estimates, per-provider breakdowns, semantic search, to explore your history.
 
 **Website:** [spooling.ai](https://spooling.ai)
 
@@ -12,7 +12,7 @@ Track your AI coding sessions across **Claude Code**, **OpenAI Codex CLI**, **Gi
 
 - **Python 3.11+**
 - **pipx** or **uv** (optional, alternative install methods)
-- **Ollama** (optional, for free local AI chat) or an **Anthropic API key**
+- **Ollama** (optional, for free local LLM features) or an **Anthropic API key**
 
 No Docker, no PostgreSQL, no Node.js required.
 
@@ -83,7 +83,7 @@ curl -s http://127.0.0.1:3004/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | jq
 ```
 
-Should return the tools listed under [Tools exposed](#tools-exposed). If you get "connection refused", `spooling mcp` (or `spooling ui`) is not running, or something else is using port 3004. Find it with `lsof -i :3004`.
+Should return the tools listed under [Tools exposed](#tools-exposed). If you get "connection refused", `spooling mcp` is not running, or something else is using port 3004. Find it with `lsof -i :3004`.
 
 ---
 
@@ -288,20 +288,11 @@ spooling serve --port 8080        # Custom port
 spooling serve --host 0.0.0.0     # Bind to all interfaces
 ```
 
-### `spooling ui`
-
-Start the API server, the MCP HTTP server, and the Next.js UI together. Requires the `ui/` directory from the [source repo](https://github.com/sashimiboi/spooling) to be present. Set `SPOOLING_UI_DIR` to point at it if running from a non-standard location.
-
-```bash
-spooling ui        # API :3002 · MCP :3004 · GUI :3003
-```
-
 ### `spooling mcp`
 
 Start the Spooling MCP server on its own. Defaults to streamable-HTTP at
 `http://127.0.0.1:3004/mcp`, which any MCP-compatible agent can connect to
-by URL. `spooling ui` already launches this alongside the API, so you only
-need to run it directly when you want the MCP server without the GUI.
+by URL.
 
 ```bash
 spooling mcp              # streamable-HTTP at http://127.0.0.1:3004/mcp (default)
@@ -548,7 +539,7 @@ curl -s "https://api.spooling.ai/v1/search?q=migration&limit=10" \
   -H "Authorization: Bearer $SPOOLING_KEY"
 ```
 
-**Important**: `app.spooling.ai` is the Next.js frontend. For API access, use `api.spooling.ai` directly or set `API_URL=https://api.spooling.ai` when deploying the frontend so its `/api/*` rewrites reach the backend.
+**Important**: `app.spooling.ai` is the hosted web app. For API access, use `api.spooling.ai` directly.
 
 ### Status / logout
 
@@ -592,8 +583,7 @@ launchctl load ~/Library/LaunchAgents/ai.spooling.cloud-watch.plist
 
 Spooling exposes an MCP server so any AI agent can query your session history
 as a context source. The server runs over **streamable-HTTP** at
-`http://127.0.0.1:3004/mcp` and is started automatically alongside `spooling
-ui`.
+`http://127.0.0.1:3004/mcp` and is started with `spooling mcp`.
 
 Drop this into your MCP client config (`~/.mcp.json`, Cursor,
 Codex, or any other streamable-HTTP capable agent):
@@ -609,9 +599,6 @@ Codex, or any other streamable-HTTP capable agent):
 ```
 
 Or register it with an MCP client's config file.
-
-The **Settings** page in the GUI shows the endpoint URL, a copy button, and
-the full config snippet so you don't have to remember it.
 
 ### Tools exposed
 
@@ -645,63 +632,6 @@ it with the command-based form:
 
 ---
 
-## GUI
-
-The Spooling GUI runs on **http://localhost:3003** and includes:
-
-| Page | Description |
-|------|-------------|
-| **Dashboard** | Overview stats, per-provider breakdown, daily activity chart, projects, top tools, recent sessions |
-| **Sessions** | Browse all sessions with provider labels, filtering, click into any session for full conversation view |
-| **Search** | Semantic search across all session history with similarity scores |
-| **Analytics** | Charts for daily usage, cost trends, token usage, tool distribution, filterable by provider (AG Charts) |
-| **Chat** | AI assistant that can answer questions about your session data (RAG-powered) |
-| **Connections** | Connect/disconnect AI coding tools (Codex, Copilot, Cursor, Windsurf) |
-| **Settings** | Configure the AI chat provider (Ollama or Anthropic) |
-
-### Running the GUI
-
-```bash
-# Terminal 1: API server
-source .venv/bin/activate
-spooling serve
-
-# Terminal 2: Next.js dev server
-cd ui
-npm run dev
-```
-
-Or use `spooling ui` to start both at once.
-
----
-
-## Chat Agent Setup
-
-The chat page lets you ask questions about your coding sessions in natural language. It uses RAG — retrieves relevant context from the local database before answering.
-
-### Option A: Ollama (free, local)
-
-```bash
-# Install Ollama
-brew install ollama
-
-# Start the server
-ollama serve
-
-# Pull a model
-ollama pull gemma3:4b
-```
-
-Go to **Settings** in the GUI and select Ollama. The model will auto-detect.
-
-### Option B: Anthropic API (bring your own key)
-
-Go to **Settings** in the GUI, select Anthropic, and paste your API key from [console.anthropic.com](https://console.anthropic.com).
-
-Available models: Sonnet, Haiku, Opus.
-
----
-
 ## Architecture
 
 ```
@@ -724,12 +654,6 @@ spooling/
 │   ├── agent.py             # Chat agent (Ollama + Anthropic)
 │   ├── tunnel.py            # Cloudflare quick tunnel support
 │   └── server.py            # FastAPI API server
-└── ui/                      # Next.js frontend (source repo only)
-    ├── next.config.js       # API proxy to :3002
-    └── src/
-        ├── components/      # shadcn/ui components
-        ├── lib/             # API helpers
-        └── app/(app)/       # Pages (dashboard, sessions, search, etc.)
 ```
 
 ### Stack
@@ -740,7 +664,6 @@ spooling/
 | Embeddings | sentence-transformers / all-MiniLM-L6-v2 (local) |
 | Search | numpy cosine similarity |
 | Backend | Python, FastAPI, Click |
-| Frontend | Next.js 14, shadcn/ui, Tailwind CSS, AG Charts |
 | Chat AI | Ollama (local) or Anthropic API |
 
 ### Ports
@@ -748,7 +671,6 @@ spooling/
 | Service | Port |
 |---------|------|
 | API Server | 3002 |
-| GUI | 3003 |
 | MCP Server (streamable-HTTP) | 3004 |
 
 ---
@@ -762,8 +684,7 @@ All optional — defaults work out of the box.
 | `SPOOLING_DB` | `~/.local/share/spooling/spooling.db` | Path to the SQLite database file (`%APPDATA%\spooling\spooling.db` on Windows) |
 | `SPOOLING_EMBEDDING_MODEL` | `all-MiniLM-L6-v2` | Sentence transformer model |
 | `SPOOLING_UI_HOST` | `127.0.0.1` | API server host |
-| `SPOOLING_UI_DIR` | *(auto-detected)* | Path to the Next.js `ui/` directory (required for `spooling ui`) |
-| `ANTHROPIC_API_KEY` | - | Anthropic API key (alternative to setting in the GUI) |
+| `ANTHROPIC_API_KEY` | - | Anthropic API key (required for Anthropic-backed features) |
 
 ---
 

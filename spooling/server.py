@@ -5,7 +5,6 @@ import re
 
 from fastapi import FastAPI, Query
 from fastapi.responses import JSONResponse
-from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from spooling.stats import get_overview, get_daily_stats, get_session_detail, get_provider_breakdown
@@ -19,14 +18,6 @@ from spooling.connectors.types import ConnectionConfig
 from datetime import datetime
 
 app = FastAPI(title="Spooling", version="0.1.0")
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["http://localhost:3003", "http://127.0.0.1:3003"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
 
 
 # --- Overview / Stats ---

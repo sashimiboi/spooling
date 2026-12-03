@@ -50,7 +50,7 @@ def init():
         available = provider.is_available()
         status = "[green]available[/green]" if available else "[dim]not found[/dim]"
         if provider.is_remote:
-            path_str = "[dim](remote API — connect via GUI)[/dim]"
+            path_str = "[dim](remote API)[/dim]"
         else:
             if available:
                 files = provider.discover_session_files()
@@ -336,7 +336,6 @@ def serve(host, port):
     h = host or UI_HOST
     p = port or 3002
     console.print(f"[bold]Spooling API[/bold] at http://{h}:{p}")
-    console.print("Start the UI with: [bold]cd ui && npm run dev[/bold]")
     uvicorn.run(app, host=h, port=p, log_level="warning")
 
 
@@ -1026,53 +1025,6 @@ def _check_ollama_preflight() -> None:
             "[dim]    Chat and LLM-judge evals will fail until you run:[/dim] "
             "[bold]ollama serve[/bold]"
         )
-
-
-@cli.command()
-def ui():
-    """Launch the API server, MCP HTTP server, and Next.js UI together."""
-    import subprocess
-    import os
-    import sys
-
-    ui_dir = (
-        os.environ.get("SPOOLING_UI_DIR")
-        or os.path.join(os.path.dirname(os.path.dirname(__file__)), "ui")
-    )
-    if not os.path.isdir(ui_dir):
-        ui_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "ui")
-    if not os.path.isdir(ui_dir):
-        ui_dir = os.path.join(os.path.expanduser("~"), "spooling", "ui")
-    if not os.path.isdir(ui_dir):
-        ui_dir = os.path.join(os.getcwd(), "ui")
-    if not os.path.isdir(ui_dir):
-        console.print("[red]UI directory not found. Set SPOOLING_UI_DIR or run from the repo root.[/red]")
-        raise SystemExit(1)
-
-    console.print("[bold]Starting Spooling...[/bold]")
-    console.print("  API:  http://127.0.0.1:3002")
-    console.print("  MCP:  http://127.0.0.1:3004/mcp")
-    console.print("  UI:   http://localhost:3003")
-
-    # Preflight: warn if Ollama is down — otherwise chat + judge will fail
-    # silently with "All connection attempts failed" from httpx.
-    _check_ollama_preflight()
-
-    api_proc = subprocess.Popen(
-        [sys.executable, "-m", "uvicorn", "spooling.server:app", "--host", "127.0.0.1", "--port", "3002", "--log-level", "warning"],
-    )
-
-    mcp_proc = subprocess.Popen(
-        [sys.executable, "-m", "spooling.mcp_server"],
-    )
-
-    try:
-        subprocess.run(["npm", "run", "dev"], cwd=ui_dir)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        api_proc.terminate()
-        mcp_proc.terminate()
 
 
 from spooling.cloud import cloud as _cloud_group, push as _push_cmd
