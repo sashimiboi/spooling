@@ -374,7 +374,7 @@ spooling eval run --rubric <id> --days 7        # Batch-score traces from the la
 
 ### `spooling experiment`
 
-Create and run Strands-style experiments — a set of test cases evaluated by one or more rubrics.
+Create and run experiments — a set of test cases evaluated by one or more LLM judges (Pydantic Evals).
 
 ```bash
 spooling experiment list                        # List all experiments
@@ -385,7 +385,7 @@ spooling experiment show --run <run-id>         # Show the results of a past run
 
 ### `spooling otel`
 
-Ingest OpenTelemetry / Strands span exports from external sources into Spooling.
+Ingest OpenTelemetry span exports from external sources into Spooling. OTLP/JSON import needs the optional mapper extra: `pip install "spooling[otel-mappers]"`.
 
 ```bash
 spooling otel ingest --file spans.json                         # Ingest an OTLP JSON export
@@ -611,7 +611,7 @@ Or register it with an MCP client's config file.
 | `get_stats` | Top-line stats: traces, tokens, cost, errors |
 | `get_top_vendors` | Most-used external vendors by tool-call count |
 | `list_evals` | Recent eval runs, optionally filtered by rubric |
-| `list_rubrics` | All configured Strands eval rubrics |
+| `list_rubrics` | All configured eval rubrics (LLM judges + function rubrics) |
 | `run_eval` | Run a rubric against a trace and persist the result |
 
 ### Stdio (legacy clients)

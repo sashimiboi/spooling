@@ -147,6 +147,13 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
 _ADDED_COLUMNS = (
     ("sessions", "summary", "TEXT"),
     ("sessions", "summary_message_count", "INTEGER"),
+    ("eval_rubrics", "evaluator_type", "TEXT"),
+    ("eval_rubrics", "rubric_text", "TEXT"),
+    ("eval_rubrics", "model_id", "TEXT"),
+    ("eval_rubrics", "is_default", "INTEGER DEFAULT 0"),
+    ("evals", "judge_cost_usd", "REAL DEFAULT 0"),
+    ("evals", "attrs", "TEXT DEFAULT '{}'"),
+    ("experiments", "config", "TEXT DEFAULT '{}'"),
 )
 
 

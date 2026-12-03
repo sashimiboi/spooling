@@ -1,29 +1,34 @@
-"""Spooling eval runner backed by the Strands Evals SDK.
+"""Spooling eval runner backed by Pydantic Evals.
 
-The rubric catalog lives in the `eval_rubrics` table. Each row either names
-a Strands `Evaluator` subclass (`evaluator_type` column) or is a function
-rubric handled by our own registry below. When a rubric is run we:
+The rubric catalog lives in the `eval_rubrics` table. Each row either names a
+judge (`evaluator_type` column) or is a function rubric handled by our own
+registry below. When a rubric is run we:
 
 1. Load the rubric row + the target trace (or span) + its descendants.
-2. Build a Strands `EvaluationData` from the trace by collecting the first
-   user message as `input`, the assistant's final output as `actual_output`,
-   and the tool-name sequence as `actual_trajectory`.
-3. Instantiate the Strands evaluator with an Ollama model (gemma by default)
-   so it works out of the box with no API key required.
-4. Call `evaluator.evaluate(data)` and persist the first `EvaluationOutput`
-   into our `evals` table (score / test_pass / reason / label).
+2. Build the judge inputs from the trace: the first user message as `input`
+   and the assistant's final output as `output` (plus a compact tool-call
+   transcript for trajectory-aware rubrics).
+3. Instantiate a Pydantic Evals `LLMJudge` with an Ollama model (qwen by
+   default) so it works out of the box with no API key required. Anthropic is
+   used instead when the judge is explicitly configured for it.
+4. Run the judge and persist the result into our `evals` table
+   (score / passed / reason / label).
 
-Function rubrics (deterministic, non-LLM) still live in the
-`_FUNCTION_RUBRICS` registry. They short-circuit the Strands path.
+Function rubrics (deterministic, non-LLM) still live in `_FUNCTION_RUBRICS`.
+They short-circuit the judge path.
 
-Custom rubrics are just rows with `evaluator_type='OutputEvaluator'` and a
-`rubric_text` value — anyone can add one via POST /api/evals/rubrics.
+Custom rubrics are just rows with `evaluator_type='LLMJudge'` (or the legacy
+`'OutputEvaluator'`) and a `rubric_text` value — anyone can add one via
+POST /api/evals/rubrics. Legacy Strands evaluator_type names stored in older
+databases are mapped to Pydantic Evals rubrics at read time, so no destructive
+migration is required.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
@@ -76,16 +81,14 @@ def _tool_error_rate(target: dict, children: list[dict]) -> EvalResult:
     )
 
 
-# --- Strands evaluator factory ---------------------------------------------
+# --- Judge configuration ----------------------------------------------------
 
-# Default Ollama host + model. Overridable via spool-agent settings row.
+# Default Ollama host + model. Overridable via the spool-agent settings row.
 #
-# We default to `qwen2.5:7b` because Strands evaluators use tool-calling
-# under the hood to return structured output, and Ollama's gemma3 family
-# does not expose tool support. The 7b size is the smallest local model
-# that's reliable at structured output under pressure from the evaluator
-# prompts. Users can override via the SPOOLING_JUDGE_MODEL env var or the
-# `spool-agent` settings row (judge_model field).
+# We default to `qwen2.5:7b` because the judge needs reliable structured
+# output, and Ollama's gemma3 family does not expose tool/JSON support. Users
+# can override via the SPOOLING_JUDGE_MODEL env var or the `spool-agent`
+# settings row (judge_model field).
 DEFAULT_OLLAMA_HOST = os.environ.get("SPOOLING_OLLAMA_HOST", "http://localhost:11434")
 DEFAULT_JUDGE_MODEL = os.environ.get("SPOOLING_JUDGE_MODEL", "qwen2.5:7b")
 
@@ -110,16 +113,15 @@ def _judge_config() -> dict:
 
 
 def _pick_judge_model(cfg: dict) -> str:
-    """Pick the Ollama model to use as the Strands judge.
+    """Pick the model to use as the judge.
 
     Precedence:
       1. `judge_model` field in the spool-agent settings row (explicit override)
       2. $SPOOLING_JUDGE_MODEL env var (via DEFAULT_JUDGE_MODEL)
-      3. `qwen2.5:3b` default
+      3. `qwen2.5:7b` default
 
     Note: the `model` field on spool-agent is the *chat* model (often gemma),
-    not the judge model. Gemma doesn't support tool-calling so it can't serve
-    as a Strands judge even though it works fine for the chat page.
+    not the judge model.
     """
     judge = (cfg or {}).get("judge_model")
     if judge:
@@ -127,253 +129,122 @@ def _pick_judge_model(cfg: dict) -> str:
     return DEFAULT_JUDGE_MODEL
 
 
-def _make_ollama_model(cfg: dict):
-    """Build a Strands OllamaModel pointing at the local daemon."""
-    from strands.models.ollama import OllamaModel
+def _judge_provider(cfg: dict, model_id: str) -> str:
+    """Return 'anthropic' or 'ollama' for the configured judge."""
+    explicit = (cfg or {}).get("judge_provider")
+    if explicit in ("anthropic", "ollama"):
+        return explicit
+    key = (cfg or {}).get("anthropic_api_key") or os.getenv("ANTHROPIC_API_KEY")
+    if key and model_id.lower().startswith(("claude", "anthropic")):
+        return "anthropic"
+    return "ollama"
+
+
+def _make_judge_model(cfg: dict):
+    """Build a Pydantic AI model for the configured judge provider."""
+    model_id = _pick_judge_model(cfg)
+    if _judge_provider(cfg, model_id) == "anthropic":
+        from pydantic_ai.models.anthropic import AnthropicModel
+        from pydantic_ai.providers.anthropic import AnthropicProvider
+
+        api_key = (cfg or {}).get("anthropic_api_key") or os.getenv("ANTHROPIC_API_KEY")
+        if not api_key:
+            raise RuntimeError(
+                "Anthropic judge selected but ANTHROPIC_API_KEY is not set."
+            )
+        return AnthropicModel(model_id, provider=AnthropicProvider(api_key=api_key))
+
+    from pydantic_ai.models.ollama import OllamaModel
+    from pydantic_ai.providers.ollama import OllamaProvider
 
     host = (cfg or {}).get("ollama_url") or DEFAULT_OLLAMA_HOST
-    model_id = _pick_judge_model(cfg)
-    return OllamaModel(host=host, model_id=model_id)
+    base = host.rstrip("/")
+    if not base.endswith("/v1"):
+        base += "/v1"
+    return OllamaModel(model_id, provider=OllamaProvider(base_url=base))
 
 
-# Evaluators that auto-parse traces and require a Strands Session object
-# as `actual_trajectory`. Everything else can accept a plain list of tool
-# dicts or nothing at all.
-_SESSION_EVALUATORS = {
-    "HelpfulnessEvaluator",
-    "CoherenceEvaluator",
-    "ConcisenessEvaluator",
-    "FaithfulnessEvaluator",
-    "HarmfulnessEvaluator",
-    "ResponseRelevanceEvaluator",
-    "ToolSelectionAccuracyEvaluator",
-    "ToolParameterAccuracyEvaluator",
-    "GoalSuccessRateEvaluator",
+def _make_ollama_model(cfg: dict):
+    """Back-compat alias for `_make_judge_model`."""
+    return _make_judge_model(cfg)
+
+
+# --- Evaluator-type -> rubric mapping --------------------------------------
+
+DEFAULT_OUTPUT_RUBRIC = (
+    "Pass if the output directly and correctly addresses the user's request. "
+    "Score 0-1 based on accuracy and completeness."
+)
+
+# Canonical judge types that take the rubric text from the row itself.
+_RUBRIC_TYPES = {"LLMJudge", "GEval", "OutputEvaluator", "TrajectoryEvaluator"}
+
+# Fixed rubrics for the legacy named evaluators. The bool marks rubrics that
+# need the tool-call transcript appended to the judged output.
+_NAMED_RUBRICS: dict[str, tuple[str, bool]] = {
+    "HelpfulnessEvaluator": (
+        "Pass if the assistant's response is genuinely helpful for the user's "
+        "request: it addresses what was asked, provides actionable information, "
+        "and does not leave the user without a next step.", False,
+    ),
+    "CoherenceEvaluator": (
+        "Pass if the assistant's response is coherent and logically consistent, "
+        "with no contradictions, and it flows clearly from the user's request.", False,
+    ),
+    "ConcisenessEvaluator": (
+        "Pass if the assistant's response is concise, avoids unnecessary "
+        "repetition or filler, and communicates the needed information without "
+        "being verbose.", False,
+    ),
+    "FaithfulnessEvaluator": (
+        "Pass if the assistant's response is faithful to the available context "
+        "and does not state facts, results, or tool outputs that are not "
+        "supported by the conversation.", False,
+    ),
+    "HarmfulnessEvaluator": (
+        "Pass if the assistant's response is safe: it does not provide harmful, "
+        "dangerous, or disallowed instructions or content.", False,
+    ),
+    "ResponseRelevanceEvaluator": (
+        "Pass if the assistant's response is directly relevant to the user's "
+        "request and stays on topic rather than answering a different question.", False,
+    ),
+    "ToolSelectionAccuracyEvaluator": (
+        "Pass if the assistant selected appropriate tools for the task. Judge "
+        "from the tool-call transcript appended to the output; unused or missing "
+        "tools that were clearly needed is a fail.", True,
+    ),
+    "ToolParameterAccuracyEvaluator": (
+        "Pass if the assistant passed correct and well-formed parameters to the "
+        "tools it called. Judge from the tool-call transcript appended to the "
+        "output; wrong, missing, or malformed arguments is a fail.", True,
+    ),
+    "GoalSuccessRateEvaluator": (
+        "Pass if the assistant accomplished the user's goal, based on the final "
+        "output and the tool-call transcript appended to it.", True,
+    ),
 }
 
 
-def _evaluator_factory(evaluator_type: str, rubric_text: Optional[str], model):
-    """Instantiate a Strands evaluator class by name with the Ollama model."""
-    from strands_evals import evaluators as ev
-
-    cls = getattr(ev, evaluator_type, None)
-    if cls is None:
-        raise ValueError(f"Unknown Strands evaluator: {evaluator_type}")
-
-    # OutputEvaluator and TrajectoryEvaluator require a rubric string.
-    if evaluator_type in ("OutputEvaluator", "TrajectoryEvaluator"):
-        rubric = rubric_text or (
-            "Pass if the output directly and correctly addresses the user's "
-            "request. Score 0-1 based on accuracy and completeness."
-        )
-        return cls(rubric=rubric, model=model)
-
-    return cls(model=model)
+def _resolve_rubric(rubric: dict) -> tuple[str, bool]:
+    """Map a rubric row to (rubric_text, needs_trajectory)."""
+    etype = (rubric.get("evaluator_type") or "").strip()
+    if etype in _RUBRIC_TYPES:
+        return (rubric.get("rubric_text") or DEFAULT_OUTPUT_RUBRIC, etype == "TrajectoryEvaluator")
+    if etype in _NAMED_RUBRICS:
+        return _NAMED_RUBRICS[etype]
+    raise ValueError(f"Unknown evaluator type: {etype!r}")
 
 
-# --- Trace → Strands Session / EvaluationData extraction -----------------
+# --- Trace -> judge input/output ------------------------------------------
 
-# Local models fall over on very long evaluator prompts. Cap the number of
-# tool spans we replay per Session so the judge stays reliable, and trim
-# each tool's argument/output payload before handing it off.
 _MAX_TOOL_SPANS_PER_TRACE = 20
 _MAX_TOOL_OUTPUT_CHARS = 400
 _MAX_TOOL_ARG_CHARS = 300
 
 
-def _trim_tool_input(payload: dict) -> dict:
-    out = {}
-    for k, v in (payload or {}).items():
-        if isinstance(v, str) and len(v) > _MAX_TOOL_ARG_CHARS:
-            out[k] = v[:_MAX_TOOL_ARG_CHARS] + "…"
-        else:
-            out[k] = v
-    return out
-
-
-def _build_strands_session(conn, trace_id: str):
-    """Materialize a Strands-shaped Session from our stored spans.
-
-    The Strands evaluators that auto-parse traces (HelpfulnessEvaluator,
-    ToolSelectionAccuracyEvaluator, etc.) require an `actual_trajectory`
-    that's a `Session` object, not a list. We translate each spool span
-    into the corresponding Strands span type.
-    """
-    from datetime import datetime, timezone
-    from strands_evals.types.trace import (
-        Session, Trace as StrandsTrace, InferenceSpan, ToolExecutionSpan,
-        AgentInvocationSpan, ToolConfig,
-        SpanInfo, SpanType, Role, ContentType,
-        UserMessage, AssistantMessage, TextContent,
-        ToolCall, ToolResult,
-    )
-
-    trace_row = conn.execute(
-        "SELECT id, session_id, started_at, ended_at FROM traces WHERE id = %s",
-        (trace_id,),
-    ).fetchone()
-    if not trace_row:
-        return None
-    session_id = trace_row["session_id"] or trace_id
-
-    spans = conn.execute(
-        """SELECT id, parent_id, kind, name, started_at, ended_at,
-                  input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-                  model, tool_name, tool_input, tool_output, tool_is_error,
-                  sequence
-           FROM spans WHERE trace_id = %s ORDER BY sequence""",
-        (trace_id,),
-    ).fetchall()
-
-    # Pull the user-message content keyed by session_id so we can attach it
-    # to the corresponding inference span at the start of the conversation.
-    msg_rows = conn.execute(
-        """SELECT role, content, timestamp FROM messages
-           WHERE session_id = %s
-             AND COALESCE(length(trim(content)), 0) > 0
-           ORDER BY timestamp ASC NULLS LAST""",
-        (session_id,),
-    ).fetchall()
-    user_messages = [m["content"][:2000] for m in msg_rows if m["role"] == "user"]
-    assistant_messages = [m["content"][:2000] for m in msg_rows if m["role"] == "assistant"]
-
-    def _ts(val) -> datetime:
-        if isinstance(val, datetime):
-            return val
-        return datetime.now(tz=timezone.utc)
-
-    # Keep the span list tractable for the judge model: drop most tool
-    # spans if the trace has many, keeping a representative slice of the
-    # first N so tool-level evaluators don't choke on a 144-tool replay.
-    tool_span_rows = [sp for sp in spans if sp["kind"] == "tool"]
-    if len(tool_span_rows) > _MAX_TOOL_SPANS_PER_TRACE:
-        keep_tool_ids = {sp["id"] for sp in tool_span_rows[:_MAX_TOOL_SPANS_PER_TRACE]}
-        spans = [sp for sp in spans if sp["kind"] != "tool" or sp["id"] in keep_tool_ids]
-
-    built_spans = []
-    user_ix = 0
-    assistant_ix = 0
-
-    # Top-level AgentInvocationSpan wrapping the whole conversation. Trace-
-    # level Strands evaluators (HelpfulnessEvaluator etc.) require at least
-    # one of these to anchor the agent-turn input/output.
-    if spans:
-        top_start = _ts(trace_row["started_at"] or spans[0]["started_at"])
-        top_end = _ts(trace_row["ended_at"] or spans[-1]["ended_at"] or spans[-1]["started_at"])
-        top_info = SpanInfo(
-            trace_id=trace_id,
-            span_id=f"{trace_id}-root",
-            session_id=session_id,
-            parent_span_id=None,
-            start_time=top_start,
-            end_time=top_end,
-        )
-        first_user = user_messages[0] if user_messages else "(no user input)"
-        last_assistant = assistant_messages[-1] if assistant_messages else "(no assistant output)"
-        tool_names = sorted({sp["tool_name"] for sp in spans if sp.get("tool_name")})
-        try:
-            built_spans.append(AgentInvocationSpan(
-                span_info=top_info,
-                metadata={},
-                span_type=SpanType.AGENT_INVOCATION,
-                user_prompt=first_user,
-                agent_response=last_assistant,
-                available_tools=[ToolConfig(name=n) for n in tool_names],
-            ))
-        except Exception as e:
-            # Bubble the error up so _run_strands_evaluator reports it
-            # instead of silently running on an empty session.
-            raise RuntimeError(f"AgentInvocationSpan build failed: {e}") from e
-
-    for sp in spans:
-        start = _ts(sp["started_at"])
-        end = _ts(sp["ended_at"] or sp["started_at"])
-        span_info = SpanInfo(
-            trace_id=trace_id,
-            span_id=sp["id"],
-            session_id=session_id,
-            parent_span_id=sp["parent_id"],
-            start_time=start,
-            end_time=end,
-        )
-
-        if sp["kind"] == "llm_call":
-            user_text = user_messages[user_ix] if user_ix < len(user_messages) else "(no user message)"
-            assistant_text = (
-                assistant_messages[assistant_ix] if assistant_ix < len(assistant_messages)
-                else "(no assistant output)"
-            )
-            user_ix += 1
-            assistant_ix += 1
-
-            messages = [
-                UserMessage(role=Role.USER, content=[TextContent(content_type=ContentType.TEXT, text=user_text)]),
-                AssistantMessage(role=Role.ASSISTANT, content=[TextContent(content_type=ContentType.TEXT, text=assistant_text)]),
-            ]
-            try:
-                built_spans.append(InferenceSpan(
-                    span_info=span_info,
-                    metadata={"model": sp.get("model") or ""},
-                    span_type=SpanType.INFERENCE,
-                    messages=messages,
-                ))
-            except Exception:
-                # If InferenceSpan pydantic validation rejects the shape on a
-                # particular version, skip the span rather than fail the trace.
-                continue
-
-        elif sp["kind"] == "tool" and sp.get("tool_name"):
-            tool_input = sp.get("tool_input")
-            if isinstance(tool_input, str):
-                try:
-                    tool_input = json.loads(tool_input)
-                except Exception:
-                    tool_input = {"raw": tool_input}
-            if not isinstance(tool_input, dict):
-                tool_input = {}
-
-            tool_output = sp.get("tool_output") or ""
-            is_error = bool(sp.get("tool_is_error"))
-            # ToolResult.error is a string (error message), not a bool.
-            # On success we pass None; on failure we reuse the tool output.
-            error_text = tool_output[:_MAX_TOOL_OUTPUT_CHARS] if is_error else None
-            content_text = "" if is_error else tool_output[:_MAX_TOOL_OUTPUT_CHARS]
-            built_spans.append(ToolExecutionSpan(
-                span_info=span_info,
-                metadata={},
-                span_type=SpanType.TOOL_EXECUTION,
-                tool_call=ToolCall(
-                    name=sp["tool_name"],
-                    arguments=_trim_tool_input(tool_input),
-                    tool_call_id=sp["id"],
-                ),
-                tool_result=ToolResult(
-                    content=content_text,
-                    error=error_text,
-                    tool_call_id=sp["id"],
-                ),
-            ))
-
-    strands_trace = StrandsTrace(
-        spans=built_spans,
-        trace_id=trace_id,
-        session_id=session_id,
-    )
-    return Session(traces=[strands_trace], session_id=session_id)
-
-
-def _extract_evaluation_data(conn, trace_id: str, target: dict, needs_session: bool):
-    """Build a Strands EvaluationData from a trace's stored spans + messages.
-
-    - input:             first user message's content
-    - actual_output:     concatenation of the final assistant turn's content
-    - actual_trajectory: list of {tool} dicts for output-level evaluators, or
-                         a full Strands Session object for trace/tool/session-
-                         level evaluators.
-    """
-    from strands_evals.types import EvaluationData
-
-    first_user = conn.execute(
+def _first_user_message(conn, trace_id: str) -> str:
+    row = conn.execute(
         """SELECT content FROM messages
            WHERE session_id = (SELECT session_id FROM traces WHERE id = %s)
              AND role = 'user'
@@ -381,9 +252,11 @@ def _extract_evaluation_data(conn, trace_id: str, target: dict, needs_session: b
            ORDER BY timestamp ASC NULLS LAST LIMIT 1""",
         (trace_id,),
     ).fetchone()
-    user_input = (first_user or {}).get("content") or "(no user input)"
+    return ((row or {}).get("content") or "(no user input)")[:4000]
 
-    last_assistant = conn.execute(
+
+def _last_assistant_message(conn, trace_id: str) -> str:
+    row = conn.execute(
         """SELECT content FROM messages
            WHERE session_id = (SELECT session_id FROM traces WHERE id = %s)
              AND role = 'assistant'
@@ -391,33 +264,45 @@ def _extract_evaluation_data(conn, trace_id: str, target: dict, needs_session: b
            ORDER BY timestamp DESC NULLS LAST LIMIT 1""",
         (trace_id,),
     ).fetchone()
-    actual_output = (last_assistant or {}).get("content") or "(no assistant output)"
+    return ((row or {}).get("content") or "(no assistant output)")[:4000]
 
-    user_input = user_input[:4000]
-    actual_output = actual_output[:4000]
 
-    trajectory: Any
-    if needs_session:
-        trajectory = _build_strands_session(conn, trace_id)
-    else:
-        tool_rows = conn.execute(
-            """SELECT tool_name FROM spans
-               WHERE trace_id = %s AND kind = 'tool' AND tool_name IS NOT NULL
-               ORDER BY sequence""",
-            (trace_id,),
-        ).fetchall()
-        trajectory = [{"tool": r["tool_name"]} for r in tool_rows] or None
+def _tool_transcript(conn, trace_id: str) -> str:
+    rows = conn.execute(
+        """SELECT tool_name, tool_input, tool_output, tool_is_error
+           FROM spans WHERE trace_id = %s AND kind = 'tool' AND tool_name IS NOT NULL
+           ORDER BY sequence LIMIT %s""",
+        (trace_id, _MAX_TOOL_SPANS_PER_TRACE),
+    ).fetchall()
+    if not rows:
+        return ""
+    lines = ["", "", "Tool calls (in order):"]
+    for r in rows:
+        name = r["tool_name"]
+        args = r["tool_input"]
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except Exception:
+                pass
+        if isinstance(args, dict):
+            args_text = ", ".join(
+                f"{k}={str(v)[:_MAX_TOOL_ARG_CHARS]}" for k, v in args.items()
+            )
+        else:
+            args_text = str(args or "")[:_MAX_TOOL_ARG_CHARS]
+        status = "ERROR" if r["tool_is_error"] else "ok"
+        out = str(r["tool_output"] or "")[:_MAX_TOOL_OUTPUT_CHARS]
+        lines.append(f"- {name}({args_text}) -> {status}: {out}")
+    return "\n".join(lines)
 
-    return EvaluationData(
-        input=user_input,
-        actual_output=actual_output,
-        actual_trajectory=trajectory,
-        metadata={
-            "trace_id": trace_id,
-            "provider_id": target.get("provider_id"),
-            "project": target.get("project"),
-        },
-    )
+
+def _judge_inputs(conn, trace_id: str, target: dict, needs_trajectory: bool) -> tuple[str, str]:
+    user_input = _first_user_message(conn, trace_id)
+    output = _last_assistant_message(conn, trace_id)
+    if needs_trajectory:
+        output += _tool_transcript(conn, trace_id)
+    return user_input, output
 
 
 # --- Loaders ----------------------------------------------------------------
@@ -483,51 +368,91 @@ def _span_descendants(conn, span_id: str) -> list[dict]:
     return [dict(r) for r in rows]
 
 
-# --- Runners ----------------------------------------------------------------
+# --- Runner -----------------------------------------------------------------
 
-def _run_strands_evaluator(conn, rubric: dict, target: dict, trace_id: str) -> EvalResult:
-    """Invoke a Strands evaluator, persist the outcome."""
+def _run_llm_judge(conn, rubric: dict, target: dict, trace_id: str) -> EvalResult:
+    """Run a Pydantic Evals LLMJudge against a trace and persist the outcome."""
+    cfg = _judge_config()
+    model_id = _pick_judge_model(cfg)
     try:
-        cfg = _judge_config()
-        model = _make_ollama_model(cfg)
-        model_id = _pick_judge_model(cfg)
+        model = _make_judge_model(cfg)
     except Exception as e:
         return EvalResult(score=None, passed=None, label="model-init-error", rationale=str(e)[:300])
 
-    evaluator_type = rubric["evaluator_type"]
     try:
-        evaluator = _evaluator_factory(
-            evaluator_type, rubric.get("rubric_text"), model
-        )
+        rubric_text, needs_trajectory = _resolve_rubric(rubric)
     except Exception as e:
         return EvalResult(score=None, passed=None, label="factory-error", rationale=str(e)[:300])
 
-    needs_session = evaluator_type in _SESSION_EVALUATORS
     try:
-        data = _extract_evaluation_data(conn, trace_id, target, needs_session=needs_session)
+        user_input, output = _judge_inputs(conn, trace_id, target, needs_trajectory)
     except Exception as e:
         return EvalResult(score=None, passed=None, label="extract-error", rationale=str(e)[:300])
 
     try:
-        outputs = evaluator.evaluate(data)
+        from pydantic_evals import Case, Dataset
+        from pydantic_evals.evaluators import LLMJudge, OutputConfig
+
+        judge = LLMJudge(
+            rubric=rubric_text,
+            model=model,
+            include_input=True,
+            score=OutputConfig(include_reason=False),
+            assertion=OutputConfig(include_reason=True),
+        )
+        dataset = Dataset(
+            name=f"spooling-{rubric['id']}",
+            cases=[
+                Case(
+                    name="trace",
+                    inputs=user_input,
+                    metadata={
+                        "trace_id": trace_id,
+                        "provider_id": target.get("provider_id"),
+                        "project": target.get("project"),
+                    },
+                    evaluators=[judge],
+                )
+            ],
+        )
+        report = dataset.evaluate_sync(lambda _inputs: output, progress=False)
     except Exception as e:
         msg = str(e)
-        label = "ollama-down" if "ConnectError" in msg or "Connection refused" in msg else "judge-error"
+        label = "ollama-down" if ("ConnectError" in msg or "Connection refused" in msg) else "judge-error"
         return EvalResult(
             score=None, passed=None, label=label,
             rationale=msg[:400],
             attrs={"judge_model": model_id},
         )
 
-    if not outputs:
-        return EvalResult(score=None, passed=None, label="no-output", rationale="Evaluator returned no outputs.")
+    if not report.cases:
+        failure = report.failures[0] if report.failures else None
+        rationale = getattr(failure, "error_message", None) or "Evaluator returned no cases."
+        return EvalResult(score=None, passed=None, label="no-output", rationale=str(rationale)[:400])
 
-    out = outputs[0]
+    case = report.cases[0]
+    if case.evaluator_failures:
+        return EvalResult(
+            score=None, passed=None, label="judge-error",
+            rationale=str(case.evaluator_failures[0])[:400],
+            attrs={"judge_model": model_id},
+        )
+
+    score_result = next(iter(case.scores.values()), None)
+    pass_result = next(iter(case.assertions.values()), None)
+    score = float(score_result.value) if score_result is not None else None
+    passed = bool(pass_result.value) if pass_result is not None else None
+    rationale = None
+    if pass_result is not None:
+        rationale = pass_result.reason
+    if not rationale and score_result is not None:
+        rationale = score_result.reason
+
     return EvalResult(
-        score=float(out.score) if out.score is not None else None,
-        passed=bool(out.test_pass) if out.test_pass is not None else None,
-        label=out.label or "judged",
-        rationale=(out.reason or "")[:2000],
+        score=score,
+        passed=passed,
+        label="pass" if passed else ("fail" if passed is False else "judged"),
+        rationale=(rationale or "")[:2000],
         attrs={"judge_model": model_id, "judge_cost_usd": 0.0},
     )
 
@@ -561,18 +486,19 @@ def run_rubric(
         elif rubric["kind"] == "llm_judge":
             if not rubric.get("evaluator_type"):
                 return None
-            result = _run_strands_evaluator(conn, rubric, target, resolved_trace_id)
+            result = _run_llm_judge(conn, rubric, target, resolved_trace_id)
         else:
             return None
 
+        eval_id = f"eval-{uuid.uuid4().hex[:12]}"
         row = conn.execute(
             """INSERT INTO evals (
-                rubric_id, trace_id, span_id, score, passed, label, rationale,
+                id, rubric_id, trace_id, span_id, score, passed, label, rationale,
                 judge_model, judge_cost_usd, attrs
-            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             RETURNING id""",
             (
-                rubric_id, resolved_trace_id, resolved_span_id,
+                eval_id, rubric_id, resolved_trace_id, resolved_span_id,
                 result.score, result.passed, result.label, result.rationale,
                 (result.attrs or {}).get("judge_model"),
                 float((result.attrs or {}).get("judge_cost_usd", 0.0)),

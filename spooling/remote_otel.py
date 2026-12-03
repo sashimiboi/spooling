@@ -1,19 +1,21 @@
-"""Ingest OTel / Strands Sessions into Spooling's traces tables.
+"""Ingest OTel sessions into Spooling's traces tables.
 
 This is the "remote trace provider" path. It gives Spooling a way to absorb
 spans that weren't produced by parsing a provider's on-disk JSONL —
 including:
 
-  - live Strands Agent runs (captured via StrandsEvalsTelemetry's in-memory
-    exporter, then fed here)
-  - OTLP/JSON exports from an OTel collector (map via LangChainOtelSessionMapper
-    or OpenInferenceSessionMapper, then feed the resulting Session here)
-  - CloudWatch Logs Insights exports (use CloudWatchSessionMapper first)
+  - live agent runs captured via an in-memory OTel exporter
+  - OTLP/JSON exports from an OTel collector
+  - CloudWatch Logs Insights exports
 
 The core helper is `ingest_strands_session(session, provider_id, project)`
-which walks a Strands `Session` object, converts every span into a spool
-Span, and writes the whole thing via the same `_store_trace` path that
-provider parsers use.
+(kept under its historical name for compatibility) which walks a session-like
+object, converts every span into a spool Span, and writes the whole thing via
+the same `_store_trace` path that provider parsers use.
+
+`ingest_otlp_json_file` maps OTLP/JSON payloads using the optional
+`strands-agents-evals` mapper. Install the `otel-mappers` extra to use it:
+`pip install "spooling[otel-mappers]"`.
 """
 
 from __future__ import annotations
@@ -57,7 +59,7 @@ def session_to_trace(
     project: Optional[str] = None,
     title: Optional[str] = None,
 ) -> Trace:
-    """Convert a Strands `Session` (from a mapper or in-memory exporter)
+    """Convert a session-like object (from a mapper or in-memory exporter)
     into a Spooling `Trace` ready for `_store_trace`."""
     session_id = getattr(session, "session_id", None) or uuid.uuid4().hex
     trace_id = f"trace-{session_id}"
@@ -82,7 +84,7 @@ def session_to_trace(
     spool_spans.append(session_root)
     seq = 1
 
-    # Each Strands Session has a list of Trace objects; each Trace has
+    # Each session has a list of trace objects; each trace has
     # a list of spans (union of AgentInvocation / Inference / ToolExecution).
     traces = getattr(session, "traces", []) or []
     min_start: Optional[datetime] = None
@@ -160,7 +162,7 @@ def session_to_trace(
                     ended_at=ended,
                     depth=1,
                     sequence=seq,
-                    agent_type="strands",
+                    agent_type="otel",
                     agent_prompt=str(user_prompt)[:2000] if user_prompt else None,
                     vendor="agent",
                     category="agent",
@@ -197,7 +199,7 @@ def ingest_strands_session(
     project: Optional[str] = None,
     title: Optional[str] = None,
 ) -> str:
-    """Convert a Strands Session to a Spooling Trace and persist it. Returns trace_id."""
+    """Convert a session-like object to a Spooling Trace and persist it. Returns trace_id."""
     trace = session_to_trace(session, provider_id, project=project, title=title)
 
     # Roll up token/cost metrics. For remote OTel sessions we rarely have
@@ -235,14 +237,21 @@ def ingest_strands_session(
 # --- File-based ingest helpers --------------------------------------------
 
 def ingest_otlp_json_file(path: str, provider_id: str, project: Optional[str] = None) -> str:
-    """Ingest an OTLP/JSON spans dump via the LangChain OTel mapper.
+    """Ingest an OTLP/JSON spans dump via the optional LangChain OTel mapper.
 
     The incoming file should be a JSON export of OTel spans in the standard
     shape produced by `opentelemetry-exporter-otlp-proto-http` dumps. We
     pass it through LangChainOtelSessionMapper since it's the most liberal
-    mapper for generic OTel payloads.
+    mapper for generic OTel payloads. That mapper ships in the optional
+    `otel-mappers` extra.
     """
-    from strands_evals.mappers import LangChainOtelSessionMapper
+    try:
+        from strands_evals.mappers import LangChainOtelSessionMapper
+    except ImportError as e:
+        raise RuntimeError(
+            "OTLP/JSON import needs the optional mapper: "
+            'pip install "spooling[otel-mappers]"'
+        ) from e
 
     data = json.loads(Path(path).read_text())
     mapper = LangChainOtelSessionMapper()
