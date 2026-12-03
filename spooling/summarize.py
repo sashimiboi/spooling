@@ -350,7 +350,7 @@ def _complete_anthropic(transcript, *, model, api_key, timeout) -> str:
 def _bedrock_client(region: str | None):
     try:
         import boto3
-    except ImportError as e:  # boto3 normally ships via strands-agents
+    except ImportError as e:  # install the bedrock extra: spooling[bedrock]
         raise RuntimeError("the bedrock backend needs boto3: pip install -U boto3") from e
     # boto3 itself only reads AWS_DEFAULT_REGION; honor AWS_REGION too, since
     # that is what Bedrock API keys and most AWS tooling document.

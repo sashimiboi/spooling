@@ -1,22 +1,15 @@
-"""Experiments: scenario-based evaluation with Strands Cases + Evaluators.
+"""Experiments: scenario-based evaluation with Pydantic Evals.
 
-This module wraps `strands_evals.Experiment` so you can define a bundle of
-test cases + evaluators once, run them against any task function (typically
-a Strands Agent you want to grade), and persist the reports into Spooling.
+Define a bundle of test cases + judge rubrics once, run them against a task
+function, and persist the reports into Spooling.
 
-Two execution patterns are supported:
+Execution pattern: **plain** — `task_fn(inputs) -> str` produces an output per
+case using a Pydantic AI agent, and the configured LLM judges score those
+outputs against their rubrics.
 
-1. **Plain** — `task_fn(case) -> str` just produces an output string per
-   case. The evaluators score those outputs.
-2. **Simulated** — `task_fn` is built from `ActorSimulator.from_case_for_user_simulator`
-   to drive a multi-turn back-and-forth between a user persona and the
-   agent under test. The returned trajectory feeds the trace-level
-   evaluators (Helpfulness, Trajectory, GoalSuccessRate).
-
-Experiments and their runs land in two tables (see migrations/004_experiments.sql):
-`experiments` stores the catalog; `experiment_runs` stores each run's
-reports plus the trace ids generated along the way so you can click
-through from a run to the Spooling trace it produced.
+Experiments and their runs land in two tables (see the `experiments` and
+`experiment_runs` tables): `experiments` stores the catalog; `experiment_runs`
+stores each run's reports.
 
 CLI:
     spooling experiment create --file cases.json
@@ -36,32 +29,17 @@ from typing import Any, Callable, Optional
 from spooling.db import get_connection
 
 
-# --- Strands imports deferred to runtime so evals.py can import us freely ---
-
-def _strands_eval_classes():
-    from strands_evals import Case, Experiment
-    from strands_evals import evaluators as ev_mod
-    from strands_evals.types import EvaluationData
-    return Case, Experiment, ev_mod, EvaluationData
-
-
-def _ollama_judge_model():
-    """Reuse spool.evals judge model config so experiments get the same Ollama + qwen default."""
-    from spooling.evals import _judge_config, _make_ollama_model
-    return _make_ollama_model(_judge_config())
-
-
-# --- Catalog operations ----------------------------------------------------
-
 @dataclass
 class ExperimentSpec:
     id: str
     name: str
     description: Optional[str]
     cases: list[dict]           # [{name, input, expected_output?, metadata?}, ...]
-    evaluators: list[dict]      # [{type: "HelpfulnessEvaluator"}, {type: "OutputEvaluator", rubric: "..."}]
-    config: dict                # optional knobs (e.g. {"simulated": true, "max_turns": 5})
+    evaluators: list[dict]      # [{type: "LLMJudge", rubric: "..."} or legacy names]
+    config: dict                # optional knobs
 
+
+# --- Catalog operations ----------------------------------------------------
 
 def create_experiment(spec: ExperimentSpec) -> str:
     """Persist an experiment spec. Returns the id."""
@@ -123,148 +101,97 @@ def list_experiments() -> list[dict]:
     return [dict(r) for r in rows]
 
 
-# --- Factory helpers for Strands Cases / Evaluators ------------------------
+# --- Judge / case builders -------------------------------------------------
 
-def _build_strands_cases(spec: ExperimentSpec):
-    Case, _Experiment, _ev_mod, _EvaluationData = _strands_eval_classes()
+def _evaluator_key(ev: dict, index: int) -> str:
+    return ev.get("name") or ev.get("type") or f"evaluator-{index}"
+
+
+def _build_judge(ev: dict):
+    """Build a Pydantic Evals LLMJudge from an evaluator spec dict."""
+    from pydantic_evals.evaluators import LLMJudge, OutputConfig
+
+    from spooling.evals import _judge_config, _make_judge_model, _resolve_rubric
+
+    marker = {"evaluator_type": ev.get("type"), "rubric_text": ev.get("rubric")}
+    rubric_text, _needs_trajectory = _resolve_rubric(marker)
+    return LLMJudge(
+        rubric=rubric_text,
+        model=_make_judge_model(_judge_config()),
+        include_input=True,
+        score=OutputConfig(include_reason=False),
+        assertion=OutputConfig(include_reason=True),
+    )
+
+
+def _build_cases(spec: ExperimentSpec, judge) -> list:
+    from pydantic_evals import Case
+
     cases = []
     for i, c in enumerate(spec.cases):
         cases.append(Case(
             name=c.get("name") or f"case-{i}",
-            input=c["input"],
+            inputs=c["input"],
             expected_output=c.get("expected_output"),
             metadata=c.get("metadata") or {},
+            evaluators=[judge],
         ))
     return cases
 
 
-def _build_strands_evaluators(spec: ExperimentSpec) -> list:
-    _Case, _Experiment, ev_mod, _EvaluationData = _strands_eval_classes()
-    model = _ollama_judge_model()
-    evaluators = []
-    for e in spec.evaluators:
-        type_name = e.get("type")
-        if not type_name:
-            continue
-        cls = getattr(ev_mod, type_name, None)
-        if cls is None:
-            continue
-        if type_name in ("OutputEvaluator", "TrajectoryEvaluator"):
-            rubric = e.get("rubric") or (
-                "Pass if the output directly and correctly addresses the user's "
-                "request. Score 0-1 based on accuracy and completeness."
-            )
-            evaluators.append(cls(rubric=rubric, model=model))
-        else:
-            evaluators.append(cls(model=model))
-    return evaluators
+# --- Task function ---------------------------------------------------------
 
+def _plain_task_fn() -> Callable[[Any], str]:
+    """Return a task function that runs a Pydantic AI agent per case."""
+    from pydantic_ai import Agent
 
-# --- Task function adapters ------------------------------------------------
+    from spooling.evals import _judge_config, _make_judge_model
 
-def _plain_task_fn(experiment_id: str, captured_trace_ids: list) -> Callable:
-    """Return a task function that runs a fresh Strands Agent per case.
+    agent = Agent(_make_judge_model(_judge_config()))
 
-    Wraps the agent call in an in-memory OTel exporter + StrandsInMemorySessionMapper
-    so the returned payload has both `output` (string) and `trajectory`
-    (Strands Session). Trace-level evaluators need the Session; output-
-    level evaluators just read the string.
-
-    As a side effect, each case's captured Session is also ingested into
-    Spooling via `remote_otel.ingest_strands_session`, so the experiment's
-    runs show up in the /traces page linked to their originating experiment.
-    """
-    from strands import Agent
-    from strands_evals.telemetry import StrandsEvalsTelemetry
-    from strands_evals.mappers import StrandsInMemorySessionMapper
-    from spooling.remote_otel import ingest_strands_session
-
-    telemetry = StrandsEvalsTelemetry().setup_in_memory_exporter()
-    exporter = telemetry.in_memory_exporter
-    mapper = StrandsInMemorySessionMapper()
-    model = _ollama_judge_model()
-
-    def _fn(case):
-        session_id = case.session_id or uuid.uuid4().hex
-        exporter.clear() if hasattr(exporter, "clear") else None
-        agent = Agent(
-            model=model,
-            trace_attributes={
-                "gen_ai.conversation.id": session_id,
-                "session.id": session_id,
-            },
-            callback_handler=None,
-        )
-        response = agent(case.input)
-        try:
-            spans = list(exporter.get_finished_spans())
-            session = mapper.map_to_session(spans, session_id=session_id)
-        except Exception:
-            session = None
-
-        if session is not None:
-            try:
-                tid = ingest_strands_session(
-                    session,
-                    provider_id=f"experiment:{experiment_id}",
-                    project=None,
-                    title=f"{case.name or 'case'}: {str(case.input)[:60]}",
-                )
-                captured_trace_ids.append(tid)
-            except Exception as e:
-                print(f"[spooling.experiments] trace ingest failed: {type(e).__name__}: {e}")
-
-        return {"output": str(response), "trajectory": session}
-
-    return _fn
-
-
-def _simulated_task_fn(max_turns: int = 5) -> Callable:
-    """Return a task function that runs a simulated multi-turn conversation.
-
-    Uses ActorSimulator so a user persona drives the conversation against
-    a Strands Agent for up to `max_turns` turns. The final agent response
-    is returned. Traces generated during the conversation land in Spooling
-    via the live `spooling.sdk` tracer if configured.
-    """
-    from strands import Agent
-    from strands_evals import ActorSimulator
-
-    model = _ollama_judge_model()
-
-    def _fn(case):
-        try:
-            simulator = ActorSimulator.from_case_for_user_simulator(
-                case=case, max_turns=max_turns,
-            )
-        except Exception:
-            simulator = None
-
-        agent = Agent(model=model)
-        user_message = case.input
-        agent_response = ""
-        turns = 0
-
-        while True:
-            resp = agent(user_message)
-            agent_response = str(resp)
-            turns += 1
-            if simulator is None or turns >= max_turns:
-                break
-            if not simulator.has_next():
-                break
-            try:
-                user_result = simulator.act(agent_response)
-                user_message = str(user_result.structured_output.message)
-            except Exception:
-                break
-
-        return agent_response
+    def _fn(inputs):
+        prompt = inputs if isinstance(inputs, str) else json.dumps(inputs)
+        result = agent.run_sync(prompt)
+        return str(result.output)
 
     return _fn
 
 
 # --- Running ---------------------------------------------------------------
+
+def _run_one_evaluator(spec: ExperimentSpec, ev: dict, key: str, task_fn) -> dict:
+    """Run a single judge over every case, returning a report-shaped dict."""
+    from pydantic_evals import Dataset
+
+    judge = _build_judge(ev)
+    dataset = Dataset(name=f"{spec.id}:{key}", cases=_build_cases(spec, judge))
+    report = dataset.evaluate_sync(task_fn, progress=False)
+
+    scores: list[float | None] = []
+    test_passes: list[bool | None] = []
+    reasons: list[str | None] = []
+    for case in report.cases:
+        score_result = next(iter(case.scores.values()), None)
+        pass_result = next(iter(case.assertions.values()), None)
+        scores.append(float(score_result.value) if score_result is not None else None)
+        test_passes.append(bool(pass_result.value) if pass_result is not None else None)
+        reason = None
+        if pass_result is not None:
+            reason = pass_result.reason
+        if not reason and score_result is not None:
+            reason = score_result.reason
+        reasons.append(reason)
+
+    numeric = [s for s in scores if s is not None]
+    overall = round(sum(numeric) / len(numeric), 4) if numeric else None
+    return {
+        "evaluator_name": key,
+        "overall_score": overall,
+        "scores": scores,
+        "test_passes": test_passes,
+        "reasons": reasons,
+    }
+
 
 def run_experiment(experiment_id: str) -> str:
     """Run an experiment and persist a new experiment_runs row. Returns the run id."""
@@ -272,24 +199,14 @@ def run_experiment(experiment_id: str) -> str:
     if spec is None:
         raise ValueError(f"Unknown experiment: {experiment_id}")
 
-    _Case, Experiment, _ev_mod, _EvaluationData = _strands_eval_classes()
+    if not spec.cases or not spec.evaluators:
+        raise ValueError("Experiment needs at least one case and one evaluator.")
 
-    cases = _build_strands_cases(spec)
-    evaluators = _build_strands_evaluators(spec)
-
-    if not cases or not evaluators:
+    if (spec.config or {}).get("simulated"):
         raise ValueError(
-            "Experiment needs at least one case and one evaluator."
+            "Simulated (multi-turn) experiments are no longer supported after "
+            "the move to Pydantic Evals; use plain mode with an explicit task."
         )
-
-    simulated = bool((spec.config or {}).get("simulated"))
-    max_turns = int((spec.config or {}).get("max_turns") or 5)
-    captured_trace_ids: list[str] = []
-    task_fn = (
-        _simulated_task_fn(max_turns=max_turns)
-        if simulated
-        else _plain_task_fn(experiment_id=spec.id, captured_trace_ids=captured_trace_ids)
-    )
 
     run_id = f"run-{uuid.uuid4().hex[:12]}"
     conn = get_connection()
@@ -302,8 +219,11 @@ def run_experiment(experiment_id: str) -> str:
         conn.commit()
 
         try:
-            experiment = Experiment(cases=cases, evaluators=evaluators)
-            reports = experiment.run_evaluations(task_fn)
+            task_fn = _plain_task_fn()
+            reports = [
+                _run_one_evaluator(spec, ev, _evaluator_key(ev, i), task_fn)
+                for i, ev in enumerate(spec.evaluators)
+            ]
         except Exception as e:
             conn.execute(
                 """UPDATE experiment_runs
@@ -314,14 +234,8 @@ def run_experiment(experiment_id: str) -> str:
             conn.commit()
             raise
 
-        # Serialize reports into JSONB. EvaluationReport is a Pydantic
-        # model; use .model_dump() and convert any Decimal/datetime via default=str.
-        reports_payload = [_report_to_dict(r) for r in reports]
         overall = {
-            r.evaluator_name: (
-                float(r.overall_score) if r.overall_score is not None else None
-            )
-            for r in reports
+            r["evaluator_name"]: r["overall_score"] for r in reports
         }
 
         conn.execute(
@@ -332,29 +246,15 @@ def run_experiment(experiment_id: str) -> str:
                    overall_scores = %s,
                    created_trace_ids = %s
                WHERE id = %s""",
-            (json.dumps(reports_payload, default=str),
+            (json.dumps(reports, default=str),
              json.dumps(overall, default=str),
-             json.dumps(captured_trace_ids),
+             json.dumps([]),
              run_id),
         )
         conn.commit()
     finally:
         conn.close()
     return run_id
-
-
-def _report_to_dict(report) -> dict:
-    """Serialize a Strands EvaluationReport for JSONB storage."""
-    try:
-        return report.model_dump()
-    except Exception:
-        return {
-            "evaluator_name": getattr(report, "evaluator_name", None),
-            "overall_score": getattr(report, "overall_score", None),
-            "scores": list(getattr(report, "scores", []) or []),
-            "test_passes": list(getattr(report, "test_passes", []) or []),
-            "reasons": list(getattr(report, "reasons", []) or []),
-        }
 
 
 def load_run(run_id: str) -> Optional[dict]:

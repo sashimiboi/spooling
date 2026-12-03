@@ -341,7 +341,7 @@ def serve(host, port):
 
 @cli.group()
 def otel():
-    """Ingest OTel/Strands spans from external sources into Spooling."""
+    """Ingest OTel spans from external sources into Spooling."""
     pass
 
 
@@ -395,7 +395,7 @@ def otel_preview(path, provider_id, project):
 
 @cli.group()
 def experiment():
-    """Create and run Strands experiments (cases + evaluators)."""
+    """Create and run experiments (cases + judges)."""
     pass
 
 

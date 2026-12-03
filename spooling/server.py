@@ -1167,13 +1167,13 @@ async def api_settings_agents():
     judge_model = cfg.get("judge_model") or _os.getenv("SPOOLING_JUDGE_MODEL", "qwen2.5:7b")
     judge_connected = ollama_status == "connected" and judge_model in ollama_models
     judge_agent = {
-        "name": "Strands Eval Judge",
+        "name": "Eval Judge",
         "role": "judge",
         "provider": "ollama",
         "model": judge_model,
         "connected": judge_connected,
         "ollama_url": ollama_url,
-        "purpose": "Backs every LLM-as-judge rubric in Strands (Helpfulness, Coherence, Trajectory, Tool Selection, etc.). Needs a tool-capable model.",
+        "purpose": "Backs every LLM-as-judge rubric (helpfulness, coherence, tool selection, etc.). Needs a model with reliable structured output.",
         "endpoint": "/evals",
         "note": None if judge_connected else (
             f"Pull the judge model: ollama pull {judge_model}"

@@ -123,7 +123,7 @@ mcp = FastMCP(
         "Spooling tracks your AI coding sessions across Codex, Cursor, "
         "Cursor, Copilot, Windsurf, Kiro, and Antigravity. Use these tools "
         "to recall past sessions, search history semantically, inspect "
-        "span trees, and score sessions with Strands evaluators. Traces "
+        "span trees, and score sessions with LLM judges. Traces "
         "and their spans carry token usage, cost, vendor tags, and eval "
         "scores, so you can answer questions like 'how much did I spend "
         "on Linear tool calls last week?' or 'show me the longest-running "
@@ -574,7 +574,7 @@ def list_evals(
 
 @mcp.tool()
 def list_rubrics() -> list[dict]:
-    """All configured eval rubrics (Strands evaluators + function rubrics)."""
+    """All configured eval rubrics (LLM judges + function rubrics)."""
     conn = get_connection()
     try:
         rows = conn.execute(

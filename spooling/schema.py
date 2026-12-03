@@ -177,6 +177,10 @@ CREATE TABLE IF NOT EXISTS eval_rubrics (
     kind TEXT,
     target_kind TEXT,
     description TEXT,
+    evaluator_type TEXT,
+    rubric_text TEXT,
+    model_id TEXT,
+    is_default INTEGER DEFAULT 0,
     config TEXT DEFAULT '{}'
 );
 
@@ -190,6 +194,8 @@ CREATE TABLE IF NOT EXISTS evals (
     label TEXT,
     rationale TEXT,
     judge_model TEXT,
+    judge_cost_usd REAL DEFAULT 0,
+    attrs TEXT DEFAULT '{}',
     run_at TEXT DEFAULT (datetime('now'))
 );
 
@@ -203,6 +209,7 @@ CREATE TABLE IF NOT EXISTS experiments (
     description TEXT,
     cases TEXT DEFAULT '[]',
     evaluators TEXT DEFAULT '[]',
+    config TEXT DEFAULT '{}',
     created_at TEXT DEFAULT (datetime('now'))
 );
 
