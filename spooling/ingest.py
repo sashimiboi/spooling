@@ -521,7 +521,7 @@ def sync(embed: bool = True, provider_filter: str | None = None, reparse: bool =
         connected = [p for p in connected if p["type"] == provider_filter]
 
     if not connected:
-        console.print("[yellow]No providers to sync. Run 'spooling init' to see what's detected locally, or connect one via the UI.[/yellow]")
+        console.print("[yellow]No providers to sync. Run 'spooling init' to see what's detected locally.[/yellow]")
         conn.close()
         return
 
