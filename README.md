@@ -301,25 +301,36 @@ spooling mcp --stdio      # stdio transport, for stdio-only clients
 
 ### `spooling tunnel`
 
-Create a Cloudflare quick tunnel (no account required) to expose your local MCP server to the internet. Once started, it prints a public HTTPS URL you can drop straight into any remote MCP client config. Requires [`cloudflared`](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) to be installed.
+Create a Cloudflare quick tunnel (no account required) to expose your local MCP server to the internet. Requires [`cloudflared`](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) (auto-downloaded if missing).
 
 ```bash
-spooling tunnel                    # Expose Spooling MCP (port 3004, default)
-spooling tunnel --port 8090        # Expose a custom local port
-spooling tunnel -p 3000 -n my-api  # Named tunnel on port 3000
+spooling token generate            # create a tunnel token (once)
+spooling mcp                       # start MCP server (enforces token if set)
+spooling tunnel                    # expose Spooling MCP (port 3004, default)
+spooling tunnel --port 8090        # expose a custom local port
 ```
 
 Options:
 - `-p, --port` - Local port to expose (default: 3004)
 - `-n, --name` - Label for display purposes
 
-After the tunnel starts, it prints the public URL and an MCP config snippet ready to paste:
+When a tunnel token is configured, the MCP server requires this header on every request:
 
-```json
-{"mcpServers": {"spooling": {"type": "http", "url": "https://<random>.trycloudflare.com/mcp"}}}
+```http
+Authorization: Bearer <tunnel-token>
 ```
 
-Install `cloudflared` if not already present:
+(`spooling token show` prints the token. Source: `SPOOLING_MCP_TOKEN` or `~/.config/spooling/tunnel.json`. Restart `spooling mcp` after `token generate`/`rotate`.)
+
+When the tunnel is ready, Spooling prints the URL and a ready-to-paste MCP config snippet (including the auth header when a token exists):
+
+```json
+{"mcpServers": {"spooling": {"type": "http", "url": "https://<random>.trycloudflare.com/mcp", "headers": {"Authorization": "Bearer sk_..."}}}}
+```
+
+This tunnel token is only for the local MCP tunnel. It is separate from your Spooling Cloud API key (`SPOOLING_KEY` / `spooling login`).
+
+Install `cloudflared` manually if you prefer:
 
 ```bash
 # macOS

@@ -8,7 +8,7 @@ import subprocess
 import time
 import urllib.request
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Callable, Optional, Tuple
 
 from rich.console import Console
 
@@ -106,12 +106,14 @@ def _validate_port(port: int) -> bool:
 def start_tunnel(
     port: int,
     name: Optional[str] = None,
+    on_ready: Optional[Callable[[str], None]] = None,
 ) -> Optional[str]:
     """Start a Cloudflare quick tunnel and return the public URL.
 
     Args:
         port: Local port to expose (1-65535)
         name: Optional name for the tunnel (for display purposes)
+        on_ready: Optional callback invoked with the public URL once the tunnel is ready
 
     Returns:
         The tunnel URL if successful, None otherwise
@@ -163,6 +165,8 @@ def start_tunnel(
             console.print(f"  [dim]Tunnel: {url}[/dim]")
             console.print(f"  [dim]Local:  http://localhost:{port}[/dim]")
             console.print()
+            if on_ready:
+                on_ready(url)
             console.print("Press [bold]Ctrl+C[/bold] to stop the tunnel")
 
             try:

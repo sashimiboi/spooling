@@ -948,17 +948,24 @@ def tunnel(port, name):
     display_name = name or f"port {port}"
     console.print(f"[bold]Starting tunnel for {display_name}...[/bold]")
 
-    url = start_tunnel(port=port, name=name)
-    if url:
-        # Build MCP config snippet — include auth header when a token is set.
+    def _on_ready(url: str) -> None:
         mcp_server_config: dict = {"type": "http", "url": f"{url}/mcp"}
         if tok:
+            console.print("[bold cyan]Tunnel auth header (required):[/bold cyan]")
+            console.print(f"  Authorization: Bearer {tok}")
+            console.print("[dim]Restart `spooling mcp` if it was started before token generation/rotation. This token is separate from your Spooling Cloud API key.[/dim]")
+            console.print()
             mcp_server_config["headers"] = {"Authorization": f"Bearer {tok}"}
+        else:
+            console.print("[yellow]No tunnel token configured — the endpoint will be unauthenticated.[/yellow]")
+            console.print("[dim]Run `spooling token generate`, restart `spooling mcp`, then rerun tunnel to secure it.[/dim]")
+            console.print()
         snippet = _json.dumps({"mcpServers": {"spooling": mcp_server_config}}, indent=2)
-        console.print()
         console.print("[dim]Add this to your MCP client config:[/dim]")
         console.print(f"[bold]{snippet}[/bold]")
         console.print()
+
+    start_tunnel(port=port, name=name, on_ready=_on_ready)
 
 
 @cli.command()
