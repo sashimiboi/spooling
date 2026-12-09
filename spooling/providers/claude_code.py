@@ -12,9 +12,10 @@ The config directory is ``$CLAUDE_CONFIG_DIR`` when set, otherwise ``~/.claude``
 location can be pinned in ``~/.config/spooling/paths.json`` under the key
 ``"claude-code"``.
 
-Not yet included: subagent transcripts, which recent Claude Code versions write
-to separate files under ``<session-uuid>/subagents/``. Their spend is not part of
-the parent session's totals.
+Subagent transcripts live at ``<project>/<session-uuid>/subagents/agent-*.jsonl``
+and share the top-level record format. They are ingested as their own sessions
+(session id ``agent-<hash>``, which cannot collide with a parent uuid), so their
+spend and tool calls are captured rather than dropped.
 """
 
 import os
@@ -55,11 +56,14 @@ class ClaudeCodeProvider(Provider):
         for project_dir in base.iterdir():
             if not project_dir.is_dir():
                 continue
-            # Top level only and UUID-named: skips subagent transcripts and
-            # non-session JSONL such as plugin skill-injection logs.
+            # Top level and UUID-named: skips non-session JSONL such as plugin
+            # skill-injection logs.
             for f in project_dir.glob("*.jsonl"):
                 if _UUID_RE.match(f.stem):
                     files.append(f)
+            # Subagent transcripts: <project>/<session-uuid>/subagents/agent-*.jsonl
+            for f in project_dir.glob("*/subagents/agent-*.jsonl"):
+                files.append(f)
         return sorted(files, key=lambda f: f.stat().st_mtime, reverse=True)
 
     def parse_session_file(self, file_path: Path) -> list[ParsedSession]:

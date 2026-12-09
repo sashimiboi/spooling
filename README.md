@@ -707,11 +707,19 @@ All optional — defaults work out of the box.
 | **JSONL Sessions** | `~/.sessions/projects/` | UUID-named JSONL files with conversation history, tool calls, git context |
 | **OpenAI Codex CLI** | `~/.codex/sessions/` | `rollout-*.jsonl` files organized by date |
 | **GitHub Copilot** | `~/Library/Application Support/Code/User/workspaceStorage/` | Chat session JSON from VS Code |
-| **Cursor** | `~/Library/Application Support/Cursor/User/workspaceStorage/` | Chat and composer sessions from SQLite |
+| **GitHub Copilot CLI** | `~/.copilot/session-state/` (or `$COPILOT_HOME`) | `<session>/events.jsonl` event logs |
+| **Cursor** | `~/Library/Application Support/Cursor/User/workspaceStorage/` | Chat and composer sessions from SQLite, plus CLI `~/.cursor/projects/**/agent-transcripts/*.jsonl` |
 | **Windsurf** | `~/Library/Application Support/Windsurf/User/workspaceStorage/` | Chat and Cascade sessions from SQLite |
 | **Kiro** | `~/Library/Application Support/Kiro/User/workspaceStorage/` | AWS Kiro chat and agent sessions from SQLite |
 | **Google Antigravity** | `~/Library/Application Support/Antigravity/User/workspaceStorage/` | Antigravity chat and agent sessions from SQLite |
 | **opencode** | `~/.local/share/opencode/opencode.db` | sst/opencode SQLite database with session/message/part tables (Vercel AI SDK part shape) |
+| **Cline** | `…/globalStorage/saoudrizwan.claude-dev/tasks/` (or `~/.cline/data/tasks`) | `api_conversation_history.json` per task |
+| **Roo Code** | `…/globalStorage/rooveterinaryinc.roo-cline/tasks/` (or `~/.roo/data/tasks`) | `api_conversation_history.json` per task |
+| **Continue** | `~/.continue/sessions/` (or `$CONTINUE_GLOBAL_DIR`) | `<session>.json` conversations |
+| **Crush** | `~/.local/share/crush/` (or `$CRUSH_HOME`) | Per-project `crush.db` SQLite databases |
+| **Goose** | `~/.local/share/goose/sessions/` (or `$GOOSE_HOME`) | `<session>.jsonl` message transcripts |
+| **Zed** | `~/Library/Application Support/Zed/threads/threads.db` (Linux: `~/.local/share/zed`) | Agent threads (best-effort; zstd rows need `zstandard`) |
+| **Hermes** | `~/.hermes/state.db` (or `$HERMES_HOME`) | SQLite `sessions` / `messages` tables |
 
 Run `spooling init` to see which providers are detected on your system.
 

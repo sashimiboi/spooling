@@ -124,18 +124,20 @@ def test_not_available_when_directory_missing(claude_home):
     assert ClaudeCodeProvider().discover_session_files() == []
 
 
-def test_discovery_only_top_level_uuid_transcripts(claude_home):
+def test_discovery_top_level_and_subagent_transcripts(claude_home):
     old = write_session(claude_home, "-Users-dev-code-my-app", SID1, transcript(), mtime=time.time() - 1000)
     new = write_session(claude_home, "-Users-dev-code-other", SID2, transcript(SID2))
     proj = claude_home / "projects" / "-Users-dev-code-my-app"
-    # Things that must NOT be treated as sessions:
     (proj / SID1 / "subagents").mkdir(parents=True)
-    (proj / SID1 / "subagents" / "agent-abc123.jsonl").write_text("{}\n")
+    sub = proj / SID1 / "subagents" / "agent-abc123.jsonl"
+    sub.write_text("{}\n")
+    # Things that must NOT be treated as sessions:
     (proj / "skill-injections.jsonl").write_text("{}\n")          # non-uuid name
     (claude_home / "projects" / "stray.jsonl").write_text("{}\n")  # file directly in projects/
 
     files = ClaudeCodeProvider().discover_session_files()
-    assert files == [new, old]  # newest first, nothing else
+    assert set(files) == {old, new, sub}  # top-level + subagent, nothing else
+    assert files == sorted(files, key=lambda f: f.stat().st_mtime, reverse=True)
 
 
 def test_parse_stamps_provider_on_session_and_trace(claude_home):

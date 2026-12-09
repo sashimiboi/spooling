@@ -12,6 +12,13 @@ from spooling.providers.antigravity import AntigravityProvider
 from spooling.providers.gemini import GeminiProvider
 from spooling.providers.cortex_code import CortexCodeProvider
 from spooling.providers.opencode import OpencodeProvider
+from spooling.providers.hermes import HermesProvider
+from spooling.providers.crush import CrushProvider
+from spooling.providers.cline import ClineProvider, RooProvider
+from spooling.providers.continue_dev import ContinueProvider
+from spooling.providers.copilot_cli import CopilotCliProvider
+from spooling.providers.goose import GooseProvider
+from spooling.providers.zed import ZedProvider
 from spooling.providers.gitlab import GitLabProvider
 from spooling.providers.github import GitHubProvider
 
@@ -30,6 +37,14 @@ __all__ = [
     "GeminiProvider",
     "CortexCodeProvider",
     "OpencodeProvider",
+    "HermesProvider",
+    "CrushProvider",
+    "ClineProvider",
+    "RooProvider",
+    "ContinueProvider",
+    "CopilotCliProvider",
+    "GooseProvider",
+    "ZedProvider",
     "GitLabProvider",
     "GitHubProvider",
 ]

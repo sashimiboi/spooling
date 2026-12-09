@@ -17,6 +17,50 @@ CORTEX_CONVERSATIONS_DIR = CORTEX_DIR / "conversations"
 OPENCODE_DIR = Path.home() / ".local" / "share" / "opencode"
 OPENCODE_DB = OPENCODE_DIR / "opencode.db"
 
+# Hermes agent. Single SQLite DB with ``sessions`` and ``messages`` tables.
+HERMES_DIR = Path(os.getenv("HERMES_HOME", str(Path.home() / ".hermes"))).expanduser()
+HERMES_DB = HERMES_DIR / "state.db"
+
+# Crush (charmbracelet/crush). Projects are registered in projects.json and
+# each project's history lives in its own crush.db.
+CRUSH_DIR = Path(os.getenv("CRUSH_HOME", str(Path.home() / ".local" / "share" / "crush"))).expanduser()
+
+# Goose (block/goose). JSONL session transcripts under ~/.local/share/goose.
+GOOSE_DIR = Path(os.getenv("GOOSE_HOME", str(Path.home() / ".local" / "share" / "goose"))).expanduser()
+
+# Continue (continuedev). JSON sessions under ~/.continue/sessions.
+CONTINUE_DIR = Path(os.getenv("CONTINUE_GLOBAL_DIR", str(Path.home() / ".continue"))).expanduser()
+
+# GitHub Copilot CLI. Events under ~/.copilot/session-state/<id>/events.jsonl.
+COPILOT_CLI_DIR = Path(os.getenv("COPILOT_HOME", str(Path.home() / ".copilot"))).expanduser()
+
+# Cursor CLI agent transcripts under ~/.cursor/projects/.../agent-transcripts.
+CURSOR_HOME = Path(os.getenv("CURSOR_HOME", str(Path.home() / ".cursor"))).expanduser()
+
+
+def _vscode_user_dir() -> Path:
+    """Platform-specific VS Code ``User`` directory (hosts extension storage)."""
+    if sys.platform == "win32":
+        return Path(os.environ.get("APPDATA", Path.home())) / "Code" / "User"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "Code" / "User"
+    return Path.home() / ".config" / "Code" / "User"
+
+
+VSCODE_USER_DIR = _vscode_user_dir()
+VSCODE_GLOBAL_STORAGE = VSCODE_USER_DIR / "globalStorage"
+
+
+def _zed_dir() -> Path:
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "Zed"
+    if sys.platform == "win32":
+        return Path(os.environ.get("APPDATA", Path.home())) / "Zed"
+    return Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share"))) / "zed"
+
+
+ZED_DIR = _zed_dir()
+
 # ---------------------------------------------------------------------------
 # SQLite database path
 # ---------------------------------------------------------------------------

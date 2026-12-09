@@ -6,14 +6,16 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from spooling.config import CHARS_PER_TOKEN
+from spooling.config import CHARS_PER_TOKEN, CURSOR_HOME
 from spooling.parser import ParsedSession, ParsedMessage
 from spooling.providers.base import Provider
+from spooling.providers._shared import derive_title, to_dt, tool_detail
 from spooling.tracing import build_flat_trace_from_messages
 
 CURSOR_BASE = Path.home() / "Library" / "Application Support" / "Cursor" / "User"
 CURSOR_WORKSPACE_STORAGE = CURSOR_BASE / "workspaceStorage"
 CURSOR_GLOBAL_STORAGE = CURSOR_BASE / "globalStorage"
+CURSOR_CLI_PROJECTS = CURSOR_HOME / "projects"
 
 
 class CursorProvider(Provider):
@@ -24,7 +26,11 @@ class CursorProvider(Provider):
         return CURSOR_WORKSPACE_STORAGE
 
     def is_available(self) -> bool:
-        return CURSOR_WORKSPACE_STORAGE.exists() or CURSOR_GLOBAL_STORAGE.exists()
+        return (
+            CURSOR_WORKSPACE_STORAGE.exists()
+            or CURSOR_GLOBAL_STORAGE.exists()
+            or CURSOR_CLI_PROJECTS.exists()
+        )
 
     def discover_session_files(self, data_path: Path | None = None) -> list[Path]:
         files = []
@@ -38,14 +44,21 @@ class CursorProvider(Provider):
         global_db = CURSOR_GLOBAL_STORAGE / "state.vscdb"
         if global_db.exists() and _has_cursor_data(global_db):
             files.append(global_db)
+        # Cursor CLI agent transcripts: ~/.cursor/projects/<slug>/agent-transcripts/**/*.jsonl
+        if CURSOR_CLI_PROJECTS.exists():
+            for transcript in CURSOR_CLI_PROJECTS.glob("*/agent-transcripts/**/*.jsonl"):
+                files.append(transcript)
         return sorted(files, key=lambda f: f.stat().st_mtime, reverse=True)
 
     def parse_session_file(self, file_path: Path) -> list[ParsedSession]:
-        sessions = []
-        # Try chat data from ItemTable
-        sessions.extend(_parse_chat_data(file_path))
-        # Try composer data from cursorDiskKV
-        sessions.extend(_parse_composer_data(file_path))
+        if file_path.suffix == ".jsonl":
+            sessions = _parse_cli_transcript(file_path)
+        else:
+            sessions = []
+            # Try chat data from ItemTable
+            sessions.extend(_parse_chat_data(file_path))
+            # Try composer data from cursorDiskKV
+            sessions.extend(_parse_composer_data(file_path))
         for s in sessions:
             s.trace = build_flat_trace_from_messages(
                 provider_id="cursor",
@@ -305,3 +318,104 @@ def _parse_cursor_ts(raw) -> datetime | None:
         except ValueError:
             return None
     return None
+
+
+def _cli_blocks(content) -> tuple[str, list, list[str]]:
+    """Flatten a CLI transcript message's content blocks."""
+    if isinstance(content, str):
+        return content, [], []
+    if not isinstance(content, list):
+        return "", [], []
+    chunks: list[str] = []
+    details = []
+    labels = []
+    for b in content:
+        if isinstance(b, str):
+            chunks.append(b)
+            continue
+        if not isinstance(b, dict):
+            continue
+        btype = str(b.get("type") or "").lower()
+        if btype in ("text", "input_text", "output_text"):
+            if b.get("text"):
+                chunks.append(b["text"])
+        elif btype in ("thinking", "reasoning"):
+            txt = b.get("text") or b.get("thinking")
+            if txt:
+                chunks.append(f"[reasoning] {txt[:2000]}")
+        elif btype == "tool_use" or "tool" in btype:
+            name = b.get("name") or b.get("tool_name") or "tool"
+            args = b.get("input") or b.get("arguments") or {}
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except (json.JSONDecodeError, TypeError):
+                    args = {}
+            detail = tool_detail(name, b.get("id"), args, b.get("output") or b.get("result"))
+            details.append(detail)
+            labels.append(detail.name)
+            chunks.append(f"[tool: {detail.name}]")
+    return "\n".join(c for c in chunks if c), details, labels
+
+
+def _parse_cli_transcript(file_path: Path) -> list[ParsedSession]:
+    """Parse a Cursor CLI ``agent-transcripts`` JSONL file.
+
+    Records are either Claude-style ``{"type", "message": {"role", "content"}}``
+    or a flat ``{"role"/"type", "content"/"text"}``; both are handled.
+    """
+    records = []
+    try:
+        with open(file_path) as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(obj, dict):
+                    records.append(obj)
+    except OSError:
+        return []
+    if not records:
+        return []
+
+    session_id = f"cursor-cli-{file_path.stem}"
+    messages: list[ParsedMessage] = []
+    for idx, rec in enumerate(records):
+        inner = rec.get("message") if isinstance(rec.get("message"), dict) else None
+        if inner is not None:
+            role = inner.get("role")
+            content = inner.get("content")
+        else:
+            role = rec.get("role") or rec.get("type")
+            content = rec.get("content") or rec.get("text")
+        if role not in ("user", "assistant", "system", "tool"):
+            continue
+        body, details, labels = _cli_blocks(content)
+        if not body.strip() and not details:
+            continue
+        messages.append(ParsedMessage(
+            uuid=f"{session_id}-{idx}",
+            session_id=session_id,
+            role=role,
+            content=body,
+            timestamp=to_dt(rec.get("timestamp") or rec.get("ts") or rec.get("created_at")),
+            tools_used=labels,
+            tool_details=details,
+            estimated_tokens=max(1, len(body) // CHARS_PER_TOKEN),
+        ))
+
+    if not messages:
+        return []
+    return [ParsedSession(
+        session_id=session_id,
+        project=file_path.parent.parent.parent.name if file_path.parent.parent.parent else "cursor-cli",
+        messages=messages,
+        started_at=messages[0].timestamp,
+        ended_at=messages[-1].timestamp,
+        title=derive_title(messages, None),
+        provider_id="cursor",
+    )]
