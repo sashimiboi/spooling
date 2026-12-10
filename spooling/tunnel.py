@@ -169,6 +169,20 @@ def start_tunnel(
                 on_ready(url)
             console.print("Press [bold]Ctrl+C[/bold] to stop the tunnel")
 
+            # Keep draining cloudflared output so its stdout pipe doesn't fill and block it.
+            import threading
+
+            def _drain() -> None:
+                try:
+                    if process.stdout is None:
+                        return
+                    for _ in process.stdout:
+                        pass
+                except Exception:
+                    pass
+
+            threading.Thread(target=_drain, daemon=True).start()
+
             try:
                 process.wait()
             except KeyboardInterrupt:
