@@ -242,20 +242,27 @@ def cloud_login(key: str | None, api_url: str | None, no_browser: bool):
         cfg["api_url"] = api_url.rstrip("/")
     if key:
         cfg["api_key"] = key.strip()
+        cfg.pop("key_prefix", None)
     else:
         from spooling.device_login import run_device_login
         base = cfg.get("api_url") or os.environ.get("SPOOLING_CLOUD_URL") or DEFAULT_API
-        cfg["api_key"], ws = run_device_login(base, open_browser=not no_browser)
+        new_key, ws = run_device_login(base, open_browser=not no_browser)
+        cfg["api_key"] = new_key
+        cfg["key_prefix"] = new_key[:12]
         if ws.get("name"):
             console.print(f"[green]Approved.[/green] Sessions will be pushed to [bold]{ws['name']}[/bold].")
     _save_config(cfg)
 
     base = cfg.get("api_url") or DEFAULT_API
+    active_key = cfg.get("api_key", "")
+    key_prefix = cfg.get("key_prefix") or (active_key[:12] if active_key else "")
     try:
         r = httpx.get(f"{base}/v1/stats", headers={"Authorization": f"Bearer {cfg['api_key']}"}, timeout=10)
         r.raise_for_status()
         stats = r.json()
         console.print(f"[green]Logged in to {base}[/green]")
+        if key_prefix:
+            console.print(f"  key: [dim]{escape(key_prefix)}…[/dim]  (stored in {escape(str(CONFIG_PATH))})")
         console.print(f"  sessions in cloud: [bold]{stats.get('sessions', 0)}[/bold]")
     except httpx.HTTPStatusError as e:
         console.print(f"[red]Saved key, but the server rejected the check:\n  {_explain_http(e)}[/red]")
@@ -271,11 +278,15 @@ def cloud_status():
         console.print("[yellow]Not logged in.[/yellow] Run `spooling login`.")
         return
     base = _api_base()
+    key = cfg.get("api_key", "")
+    key_prefix = cfg.get("key_prefix") or (key[:12] if key else "")
     try:
         r = httpx.get(f"{base}/v1/stats", headers=_auth_headers(), timeout=10)
         r.raise_for_status()
         s = r.json()
         console.print(f"API: [cyan]{base}[/cyan]")
+        if key_prefix:
+            console.print(f"  key: [dim]{escape(key_prefix)}…[/dim]")
         me = _fetch_me(required=False)
         if me and me.get("workspace"):
             ws = me["workspace"]
@@ -336,12 +347,17 @@ def cloud_whoami(as_json: bool):
         return
     user, ws = me["user"], me.get("workspace")
     who = user.get("email") or user.get("name") or user.get("id")
+    cfg = _load_config()
+    key = cfg.get("api_key", "")
+    key_prefix = cfg.get("key_prefix") or (key[:12] if key else "")
     console.print(f"Account:   [bold]{escape(str(who))}[/bold]")
     if ws:
         role = f", you are {ws['role']}" if ws.get("role") else ""
         members = f", {ws['members']} member{'s' if ws['members'] != 1 else ''}" if ws.get("members") is not None else ""
         console.print(f"Workspace: [bold cyan]{escape(ws['name'])}[/bold cyan] [dim]({_kind_label(ws)}{role}{members}, {ws.get('plan', 'free')} plan)[/dim]")
     console.print(f"API:       [dim]{_api_base()}[/dim]")
+    if key_prefix:
+        console.print(f"Key:       [dim]{escape(key_prefix)}…[/dim]")
     console.print("[dim]`spooling push` sends sessions to this workspace. See all of yours with `spooling cloud teams`.[/dim]")
 
 
