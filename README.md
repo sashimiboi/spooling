@@ -507,11 +507,18 @@ spooling push --cwd toebox --copy
 
 **Include trace data.** Add `--with-spans` to also push each session's trace and spans (per-LLM-call usage, cost, tool calls, MCP calls and agent runs). The Traces page in the app, its agent, tool and MCP filters, and `spooling agents --cloud` / `spooling mcps --cloud` all rely on it. `--with-spans` can't be combined with `--copy` yet.
 
-**Secrets** (cloud and AWS keys, GitHub, OpenAI, Anthropic and Stripe tokens, PEM private keys, and `KEY=VALUE` lines whose key looks sensitive) are redacted on your machine before anything is uploaded. Pass `--no-redact` only if you are sure the content is clean.
+**Redaction (defense in depth).** Common secrets (cloud/AWS keys, GitHub/OpenAI/Anthropic/Stripe tokens, PEM private keys, and sensitive `KEY=VALUE` lines) are redacted on your machine before upload. Spooling Cloud also scrubs common secret patterns on ingest (covers `--no-redact`, old CLIs, and raw API calls). Redaction is pattern-based and best-effort—don't put secrets in prompts. Applies to message content, titles/paths, and trace/span tool data.
 
 `spooling cloud watch` has no filters: it keeps pushing every new or updated session to the workspace you are logged into. Use filtered `spooling push` runs when you need to keep some sessions out.
 
 To bring sessions from the cloud back down, use `spooling cloud pull`, or `spooling cloud sync` for both directions.
+
+### Trust / data safety notes
+
+- `spooling doctor` shows what providers are detected and whether cloud login is configured.
+- Sessions are only uploaded when you run push/watch-push/sync-to-cloud commands.
+- Deletion/export: use `spooling cloud delete ...` for session-level deletion; use Spooling Cloud Settings for account export/delete.
+- For team buyers: request DPA/retention/SSO/SCIM/audit-export status from hello@spooling.ai (some items are roadmap).
 
 ### Watch (continuous push)
 

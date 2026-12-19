@@ -29,12 +29,18 @@ from spooling.parser import ParsedSession, ParsedMessage
 from spooling.providers.base import Provider
 from spooling.tracing import build_flat_trace_from_messages
 
-_CANDIDATE_BASES = [
-    Path.home() / "Library" / "Application Support" / "Kiro" / "User"
-        / "globalStorage" / "kiro.kiroagent" / "workspace-sessions",
-    Path.home() / ".config" / "Kiro" / "User"
-        / "globalStorage" / "kiro.kiroagent" / "workspace-sessions",
-]
+def _candidate_bases():
+    from spooling.config import app_support_bases
+    bases=[]
+    for b in app_support_bases("Kiro"):
+        bases.append(b / "globalStorage" / "kiro.kiroagent" / "workspace-sessions")
+    # legacy/extra
+    home=Path.home()
+    for p in [home/".kiro"/"workspace-sessions"]:
+        if p not in bases: bases.append(p)
+    return bases
+
+_CANDIDATE_BASES = _candidate_bases()
 
 
 class KiroProvider(Provider):

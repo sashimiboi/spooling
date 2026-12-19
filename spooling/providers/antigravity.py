@@ -17,12 +17,27 @@ from spooling.parser import ParsedSession, ParsedMessage
 from spooling.providers.base import Provider
 from spooling.tracing import build_flat_trace_from_messages
 
-_CANDIDATE_BASES = [
-    Path.home() / "Library" / "Application Support" / "Antigravity" / "User",
-    Path.home() / "Library" / "Application Support" / "Google" / "Antigravity" / "User",
-    Path.home() / ".config" / "Antigravity" / "User",
-    Path.home() / ".antigravity",
-]
+import os
+
+def _candidate_bases():
+    from spooling.config import app_support_bases
+    bases = app_support_bases("Antigravity")
+    home=Path.home()
+    extras = [
+        home / "Library" / "Application Support" / "Google" / "Antigravity" / "User",
+        home / ".config" / "Google" / "Antigravity" / "User",
+        home / ".antigravity",
+    ]
+    if os.name == 'nt':
+        appdata = Path(os.environ.get('APPDATA', home / 'AppData' / 'Roaming'))
+        extras.append(appdata / "Google" / "Antigravity" / "User")
+    out=[]; seen=set()
+    for p in bases+extras:
+        if p not in seen:
+            seen.add(p); out.append(p)
+    return out
+
+_CANDIDATE_BASES = _candidate_bases()
 
 _CHAT_KEYS = [
     "workbench.panel.aichat.view.aichat.chatdata",

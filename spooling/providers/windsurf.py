@@ -11,9 +11,9 @@ from spooling.parser import ParsedSession, ParsedMessage
 from spooling.providers.base import Provider
 from spooling.tracing import build_flat_trace_from_messages
 
-WINDSURF_BASE = Path.home() / "Library" / "Application Support" / "Windsurf" / "User"
-WINDSURF_WORKSPACE_STORAGE = WINDSURF_BASE / "workspaceStorage"
-WINDSURF_GLOBAL_STORAGE = WINDSURF_BASE / "globalStorage"
+def _candidate_bases():
+    from spooling.config import app_support_bases
+    return app_support_bases("Windsurf")
 
 
 class WindsurfProvider(Provider):
@@ -21,23 +21,28 @@ class WindsurfProvider(Provider):
     name = "Windsurf"
 
     def default_data_path(self) -> Path:
-        return WINDSURF_WORKSPACE_STORAGE
+        for base in _candidate_bases():
+            ws = base / "workspaceStorage"
+            if ws.exists():
+                return ws
+        return _candidate_bases()[0] / "workspaceStorage"
 
     def is_available(self) -> bool:
-        return WINDSURF_WORKSPACE_STORAGE.exists() or WINDSURF_GLOBAL_STORAGE.exists()
+        return any((b / "workspaceStorage").exists() or (b / "globalStorage").exists() for b in _candidate_bases())
 
     def discover_session_files(self, data_path: Path | None = None) -> list[Path]:
         files = []
-        # Workspace-level state.vscdb files (chat data)
-        ws_dir = data_path or self.resolved_data_path()
-        if ws_dir.exists():
-            for vscdb in ws_dir.rglob("state.vscdb"):
-                if _has_windsurf_data(vscdb):
-                    files.append(vscdb)
-        # Global state.vscdb (cascade/agent data)
-        global_db = WINDSURF_GLOBAL_STORAGE / "state.vscdb"
-        if global_db.exists() and _has_windsurf_data(global_db):
-            files.append(global_db)
+        bases = [data_path.parent if (data_path and data_path.name == "workspaceStorage") else data_path] if data_path is not None else _candidate_bases()
+        seen=set()
+        for base in bases:
+            ws_dir = base / "workspaceStorage" if (base / "workspaceStorage").exists() else base
+            if ws_dir.exists():
+                for vscdb in ws_dir.rglob("state.vscdb"):
+                    if vscdb not in seen and _has_windsurf_data(vscdb):
+                        seen.add(vscdb); files.append(vscdb)
+            global_db = base / "globalStorage" / "state.vscdb"
+            if global_db.exists() and global_db not in seen and _has_windsurf_data(global_db):
+                seen.add(global_db); files.append(global_db)
         return sorted(files, key=lambda f: f.stat().st_mtime, reverse=True)
 
     def parse_session_file(self, file_path: Path) -> list[ParsedSession]:

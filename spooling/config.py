@@ -61,6 +61,41 @@ def _zed_dir() -> Path:
 
 ZED_DIR = _zed_dir()
 
+
+def app_support_bases(app_name: str) -> list[Path]:
+    """Candidate base dirs for VS Code-fork apps across OSes."""
+    home = Path.home()
+    bases = []
+    if sys.platform == "darwin":
+        bases += [
+            home / "Library" / "Application Support" / app_name / "User",
+            home / ".config" / app_name / "User",
+        ]
+    elif sys.platform == "win32":
+        appdata = Path(os.environ.get("APPDATA", home / "AppData" / "Roaming"))
+        bases += [
+            appdata / app_name / "User",
+            home / ".config" / app_name / "User",
+        ]
+    else:
+        bases += [
+            home / ".config" / app_name / "User",
+            home / ".var" / "app" / f"com.{app_name.lower()}.{app_name}" / "config" / app_name / "User",
+        ]
+    # always include the other common locations as fallbacks
+    for p in [
+        home / "Library" / "Application Support" / app_name / "User",
+        home / ".config" / app_name / "User",
+    ]:
+        if p not in bases:
+            bases.append(p)
+    if sys.platform == "win32":
+        appdata = Path(os.environ.get("APPDATA", home / "AppData" / "Roaming"))
+        p = appdata / app_name / "User"
+        if p not in bases:
+            bases.append(p)
+    return bases
+
 # ---------------------------------------------------------------------------
 # SQLite database path
 # ---------------------------------------------------------------------------

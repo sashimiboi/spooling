@@ -10,8 +10,16 @@ from spooling.parser import ParsedSession, ParsedMessage
 from spooling.providers.base import Provider
 from spooling.tracing import build_flat_trace_from_messages
 
-VSCODE_BASE = Path.home() / "Library" / "Application Support" / "Code" / "User"
-VSCODE_WORKSPACE_STORAGE = VSCODE_BASE / "workspaceStorage"
+def _candidate_bases():
+    from spooling.config import app_support_bases
+    bases = []
+    for app in ("Code", "Code - Insiders"):
+        bases.extend(app_support_bases(app))
+    # linux extra
+    home = Path.home()
+    for p in [home/".config/Code/User", home/".config/Code - Insiders/User"]:
+        if p not in bases: bases.append(p)
+    return bases
 
 
 class CopilotProvider(Provider):
@@ -19,23 +27,27 @@ class CopilotProvider(Provider):
     name = "GitHub Copilot"
 
     def default_data_path(self) -> Path:
-        return VSCODE_WORKSPACE_STORAGE
+        for base in _candidate_bases():
+            ws = base / "workspaceStorage"
+            if ws.exists():
+                return ws
+        return _candidate_bases()[0] / "workspaceStorage"
 
     def discover_session_files(self, data_path: Path | None = None) -> list[Path]:
-        base = data_path or self.resolved_data_path()
-        if not base.exists():
-            return []
-
+        bases = [data_path] if data_path is not None else [b/"workspaceStorage" for b in _candidate_bases()]
         files = []
-        for ws_dir in base.iterdir():
-            if not ws_dir.is_dir():
+        seen = set()
+        for base in bases:
+            if not base.exists():
                 continue
-            chat_dir = ws_dir / "chatSessions"
-            if chat_dir.exists():
-                for f in chat_dir.iterdir():
-                    if f.suffix in (".json", ".jsonl") and f.stat().st_size > 200:
-                        files.append(f)
-
+            for ws_dir in base.iterdir():
+                if not ws_dir.is_dir():
+                    continue
+                chat_dir = ws_dir / "chatSessions"
+                if chat_dir.exists():
+                    for f in chat_dir.iterdir():
+                        if f.suffix in (".json", ".jsonl") and f.stat().st_size > 200 and f not in seen:
+                            seen.add(f); files.append(f)
         return sorted(files, key=lambda f: f.stat().st_mtime, reverse=True)
 
     def parse_session_file(self, file_path: Path) -> list[ParsedSession]:

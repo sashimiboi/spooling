@@ -63,6 +63,90 @@ def init():
 
 
 @cli.command()
+@click.option("--json", "as_json", is_flag=True, help="Machine-readable output")
+def doctor(as_json):
+    """Diagnose local setup, provider detection, and cloud login."""
+    import json as _json
+    import platform, shutil
+    from spooling.db import check_db
+    from spooling.config import DB_PATH
+    from spooling.providers import get_all_providers
+    from spooling.cloud import _load_config, _api_base
+
+    cfg = _load_config()
+    report = {
+        "os": platform.system(),
+        "platform": platform.platform(),
+        "python": platform.python_version(),
+        "db_path": str(DB_PATH),
+        "db_ok": check_db(),
+        "cloud_logged_in": bool(cfg.get("api_key")),
+        "cloud_api": _api_base(),
+        "cloud_last_push_at": cfg.get("last_push_at"),
+        "cloud_last_pull_at": cfg.get("last_pull_at"),
+        "providers": [],
+    }
+    for type_id, provider in get_all_providers().items():
+        item = {"id": type_id, "name": provider.name, "remote": provider.is_remote}
+        if provider.is_remote:
+            item["available"] = False
+            item["path"] = None
+        else:
+            try:
+                p = provider.resolved_data_path()
+                item["path"] = str(p)
+                item["path_exists"] = p.exists()
+            except Exception as e:
+                item["path"] = None
+                item["path_exists"] = False
+                item["path_error"] = str(e)
+            item["available"] = provider.is_available()
+            if item["available"]:
+                try:
+                    item["session_files"] = len(provider.discover_session_files())
+                except Exception as e:
+                    item["session_files_error"] = str(e)
+        report["providers"].append(item)
+
+    if as_json:
+        click.echo(_json.dumps(report, indent=2))
+        return
+
+    console.print(Panel("[bold]Spooling doctor[/bold]", style="blue"))
+    console.print(f"OS: [cyan]{report['os']}[/cyan] ({report['platform']})  Python {report['python']}")
+    console.print(f"DB: {'[green]ok[/green]' if report['db_ok'] else '[red]error[/red]'} [dim]{DB_PATH}[/dim]")
+    if report["cloud_logged_in"]:
+        console.print(f"Cloud: [green]logged in[/green] -> {report['cloud_api']}")
+    else:
+        console.print("Cloud: [yellow]not logged in[/yellow] (run `spooling login`)")
+
+    table = Table(show_lines=False, title="Provider detection")
+    table.add_column("Provider", style="cyan")
+    table.add_column("Status")
+    table.add_column("Files", justify="right")
+    table.add_column("Path", style="dim")
+    for p in report["providers"]:
+        if p["remote"]:
+            table.add_row(p["name"], "[dim]remote[/dim]", "-", "(API)")
+            continue
+        if p.get("available"):
+            status = "[green]available[/green]"
+            files = str(p.get("session_files", "?"))
+        elif p.get("path_exists"):
+            status = "[yellow]path exists, no sessions[/yellow]"
+            files = "0"
+        else:
+            status = "[dim]not found[/dim]"
+            files = "-"
+        table.add_row(p["name"], status, files, p.get("path") or "-")
+    console.print(table)
+    missing = [p["name"] for p in report["providers"] if not p["remote"] and not p.get("available")]
+    if missing:
+        console.print(f"[dim]Not detected (ok if not installed): {', '.join(missing)}[/dim]")
+    console.print("[dim]Tip: set a custom path in ~/.config/spooling/paths.json (keyed by provider id).[/dim]")
+
+
+@cli.command()
 @click.option("--no-embed", is_flag=True, help="Skip embedding (faster sync)")
 @click.option("--provider", "-p", default=None, help="Only sync a specific provider (claude-code, jsonl-session, codex, cursor, copilot, windsurf)")
 @click.option("--reparse", is_flag=True, help="Re-read session files even if they look unchanged (rebuilds traces/spans)")

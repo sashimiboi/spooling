@@ -48,12 +48,19 @@ from spooling.parser import ParsedSession, ParsedMessage
 from spooling.providers.base import Provider
 from spooling.tracing import build_flat_trace_from_messages
 
-_VSCODE_USER_DIRS = [
-    Path.home() / "Library" / "Application Support" / "Code" / "User",
-    Path.home() / "Library" / "Application Support" / "Code - Insiders" / "User",
-    Path.home() / ".config" / "Code" / "User",
-    Path.home() / ".config" / "Code - Insiders" / "User",
-]
+def _vscode_user_dirs():
+    from spooling.config import app_support_bases
+    dirs = []
+    for app in ("Code", "Code - Insiders"):
+        dirs.extend(app_support_bases(app))
+    # dedupe preserve order
+    out=[]; seen=set()
+    for d in dirs:
+        if d not in seen:
+            seen.add(d); out.append(d)
+    return out
+
+_VSCODE_USER_DIRS = _vscode_user_dirs()
 
 _GEMINI_CLI_HOME = Path.home() / ".gemini"
 
