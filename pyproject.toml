@@ -44,6 +44,9 @@ otel-mappers = [
 bedrock = [
     "boto3>=1.34",
 ]
+arch = [
+    "diagrams>=0.24",
+]
 
 [project.scripts]
 spooling = "spooling.cli:cli"

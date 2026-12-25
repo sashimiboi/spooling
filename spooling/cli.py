@@ -1909,6 +1909,133 @@ def traces_cmd(query, agents, tools, mcps, session, days, project, provider, lim
 
 
 # ---------------------------------------------------------------------------
+# Architecture (living, versioned diagrams)
+# ---------------------------------------------------------------------------
+
+@cli.group()
+def arch():
+    """Track and export project architecture diagrams.
+
+    Stores a normalized, versioned architecture graph (AWS/Azure/GCP/OCI/K8s)
+    linked to sessions. Renders via Graphviz/diagrams to dot/svg/png/jpg.
+    """
+    pass
+
+
+@arch.command("record")
+@click.option("--project", "-p", required=True, help="Project name")
+@click.option("--file", "file_path", required=True, type=click.Path(exists=True), help="Graph JSON file (nodes/edges)")
+@click.option("--provider", default=None, help="Primary provider (aws|azure|gcp|oci|k8s|generic)")
+@click.option("--source", default="manual", help="Source: manual|iac|session|import")
+@click.option("--session-id", default=None, help="Link to a session id")
+@click.option("--commit", "commit_sha", default=None, help="Link to a git commit")
+@click.option("--note", default=None, help="Note for this version")
+def arch_record(project, file_path, provider, source, session_id, commit_sha, note):
+    """Record an architecture version from a graph JSON file."""
+    import json
+    from spooling.architecture import ArchGraph, save_version
+    data = json.loads(open(file_path).read())
+    data.setdefault("project", project)
+    if provider:
+        data["provider"] = provider
+    v = save_version(ArchGraph.from_dict(data), source=source, session_id=session_id, commit_sha=commit_sha, note=note)
+    console.print(f"[green]Recorded[/green] {v['id']}  project={v['project']}  nodes={v['node_count']} edges={v['edge_count']}")
+
+
+@arch.command("list")
+@click.option("--project", "-p", default=None, help="Filter by project")
+@click.option("-n", "--limit", default=20, help="Max versions")
+def arch_list(project, limit):
+    """List architecture versions."""
+    from spooling.architecture import list_versions
+    rows = list_versions(project=project, limit=limit)
+    if not rows:
+        console.print("[yellow]No architecture versions recorded.[/yellow]")
+        return
+    table = Table(title="Architecture versions", show_lines=False)
+    table.add_column("ID", style="cyan")
+    table.add_column("Project")
+    table.add_column("Provider")
+    table.add_column("Source")
+    table.add_column("Session", style="dim")
+    table.add_column("Created", style="dim")
+    for r in rows:
+        table.add_row(r["id"], r["project"], r.get("provider") or "-", r.get("source") or "-", (r.get("session_id") or "-")[:12], (r.get("created_at") or "")[:19])
+    console.print(table)
+
+
+@arch.command("show")
+@click.option("--project", "-p", default=None, help="Project name (latest version)")
+@click.option("--id", "version_id", default=None, help="Version id (or prefix)")
+def arch_show(project, version_id):
+    """Show an architecture version (summary + node list)."""
+    from spooling.architecture import get_version
+    v = get_version(version_id=version_id, project=project)
+    if not v:
+        console.print("[yellow]No architecture version found.[/yellow]")
+        return
+    g = v["graph"]
+    console.print(Panel(f"[bold]{g['project']}[/bold] ({g.get('provider','generic')})  v={v['id']}  source={v.get('source')}  session={v.get('session_id') or '-'}", title="Architecture"))
+    t = Table(show_lines=False)
+    t.add_column("Node"); t.add_column("Kind"); t.add_column("Provider"); t.add_column("Resource"); t.add_column("Cluster")
+    for n in g.get("nodes", []):
+        t.add_row(n["id"], n.get("kind",""), n.get("provider",""), n.get("resource_type",""), n.get("cluster",""))
+    console.print(t)
+    if g.get("edges"):
+        e = Table(title="Edges", show_lines=False)
+        e.add_column("Source"); e.add_column("->"); e.add_column("Target"); e.add_column("Label")
+        for ed in g["edges"]:
+            e.add_row(ed["source"], ed.get("kind","->") or "->", ed["target"], ed.get("label",""))
+        console.print(e)
+
+
+@arch.command("export")
+@click.option("--project", "-p", default=None, help="Project name (latest version)")
+@click.option("--id", "version_id", default=None, help="Version id (or prefix)")
+@click.option("--format", "fmt", default="svg", type=click.Choice(["dot","svg","png","jpg"]), help="Output format")
+@click.option("-o", "--out", "out_path", required=True, help="Output file path")
+def arch_export(project, version_id, fmt, out_path):
+    """Export an architecture diagram to dot/svg/png/jpg."""
+    from spooling.architecture import get_version, export_graph, ArchGraph
+    v = get_version(version_id=version_id, project=project)
+    if not v:
+        console.print("[red]No architecture version found.[/red]")
+        raise SystemExit(1)
+    g = ArchGraph.from_dict(v["graph"])
+    try:
+        p = export_graph(g, out_path, fmt=fmt)
+    except Exception as e:
+        console.print(f"[red]Export failed:[/red] {e}")
+        raise SystemExit(1)
+    console.print(f"[green]Wrote[/green] {p}")
+
+
+@arch.command("diff")
+@click.option("--project", "-p", required=True, help="Project name")
+@click.option("--since", "since_version", default=None, help="Compare latest against this version id (default: previous)")
+def arch_diff(project, since_version):
+    """Diff the latest architecture against a previous version."""
+    from spooling.architecture import diff_project
+    d = diff_project(project, since_version=since_version)
+    if d.get("error"):
+        console.print(f"[yellow]{d['error']}[/yellow]")
+        return
+    s = d["summary"]
+    console.print(Panel(f"{project}  {d['old_version']} -> {d['new_version']}", title="Architecture diff"))
+    console.print(f"nodes: +{s['added_nodes']} -{s['removed_nodes']} ~{s['changed_nodes']}   edges: +{s['added_edges']} -{s['removed_edges']}")
+    for n in d["added_nodes"]:
+        console.print(f"  [green]+ node[/green] {n['id']} ({n.get('provider')}/{n.get('kind')})")
+    for n in d["removed_nodes"]:
+        console.print(f"  [red]- node[/red] {n['id']}")
+    for n in d["changed_nodes"]:
+        console.print(f"  [yellow]~ node[/yellow] {n['id']}")
+    for e in d["added_edges"]:
+        console.print(f"  [green]+ edge[/green] {e['source']} -> {e['target']} {e.get('label','')}")
+    for e in d["removed_edges"]:
+        console.print(f"  [red]- edge[/red] {e['source']} -> {e['target']} {e.get('label','')}")
+
+
+# ---------------------------------------------------------------------------
 # Token management
 # ---------------------------------------------------------------------------
 

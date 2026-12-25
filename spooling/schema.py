@@ -203,6 +203,25 @@ CREATE INDEX IF NOT EXISTS idx_evals_trace ON evals(trace_id);
 CREATE INDEX IF NOT EXISTS idx_evals_rubric ON evals(rubric_id);
 CREATE INDEX IF NOT EXISTS idx_evals_run_at ON evals(run_at);
 
+-- Architecture: versioned, session-linked project architecture graphs.
+-- graph_json is the canonical normalized model; dot is a rendered projection.
+CREATE TABLE IF NOT EXISTS architecture_versions (
+    id TEXT PRIMARY KEY,
+    project TEXT NOT NULL,
+    provider TEXT,
+    graph_json TEXT NOT NULL,
+    dot TEXT,
+    source TEXT,              -- manual|iac|session|import
+    session_id TEXT,
+    commit_sha TEXT,
+    note TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_arch_project ON architecture_versions(project);
+CREATE INDEX IF NOT EXISTS idx_arch_created ON architecture_versions(created_at);
+CREATE INDEX IF NOT EXISTS idx_arch_session ON architecture_versions(session_id);
+
 CREATE TABLE IF NOT EXISTS experiments (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,

@@ -146,6 +146,71 @@ def _rows(rs) -> list[dict]:
     return [dict(r) for r in rs]
 
 
+# --- architecture tools ----------------------------------------------------
+
+@mcp.tool()
+def get_architecture(project: str, version_id: Optional[str] = None) -> dict:
+    """Get the latest (or specific) architecture graph for a project.
+
+    Returns the normalized graph (nodes/edges with provider/resource metadata),
+    DOT source, and version info. Use this to understand or render a project's
+    cloud architecture (AWS/Azure/GCP/OCI/K8s).
+
+    Args:
+        project: Project name (or id prefix context the user refers to).
+        version_id: Optional specific version id/prefix. Defaults to latest.
+    """
+    from spooling.architecture import get_version
+    v = get_version(version_id=version_id, project=project)
+    if not v:
+        return {"error": f"no architecture recorded for project: {project}"}
+    return v
+
+
+@mcp.tool()
+def record_architecture(
+    project: str,
+    nodes: list[dict],
+    edges: list[dict] = [],
+    provider: str = "generic",
+    source: str = "session",
+    session_id: Optional[str] = None,
+    commit_sha: Optional[str] = None,
+    note: Optional[str] = None,
+) -> dict:
+    """Record a new versioned architecture snapshot for a project.
+
+    Use when you learn the system's architecture (from IaC, code, or the
+    conversation) so it stays a living, auditable diagram. Each call creates a
+    new version linked to the session/commit.
+
+    Args:
+        project: Project name.
+        nodes: List of {id,label,kind,provider,resource_type,cluster,meta}. kind: service|database|queue|cache|gateway|user|storage|function|network.
+        edges: List of {source,target,label,kind}.
+        provider: Primary provider: aws|azure|gcp|oci|k8s|generic.
+        source: manual|iac|session|import.
+        session_id: Session that produced this update.
+        commit_sha: Related commit.
+        note: What changed / why.
+    """
+    from spooling.architecture import ArchGraph, save_version
+    graph = ArchGraph.from_dict({"project": project, "provider": provider, "nodes": nodes, "edges": edges})
+    return save_version(graph, source=source, session_id=session_id, commit_sha=commit_sha, note=note)
+
+
+@mcp.tool()
+def diff_architecture(project: str, since_version: Optional[str] = None) -> dict:
+    """Diff the latest architecture against a previous version.
+
+    Args:
+        project: Project name.
+        since_version: Version id/prefix to compare against (default: previous).
+    """
+    from spooling.architecture import diff_project
+    return diff_project(project, since_version=since_version)
+
+
 # --- tools -----------------------------------------------------------------
 
 @mcp.tool()
