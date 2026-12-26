@@ -175,6 +175,22 @@ Options:
 - `-p, --project` - Filter by exact project name (see `spooling session list`)
 - `--cloud` - Search the cloud workspace instead of the local database
 
+### `spooling arch`
+
+Track and export **versioned architecture diagrams** per project (nodes/edges with provider/resource metadata: AWS/Azure/GCP/OCI/K8s). Snapshots can be linked to a session/commit so you can diff what changed.
+
+```bash
+# record a version from a graph JSON (nodes/edges)
+spooling arch record -p myproj --file graph.json --note "added queue"
+
+spooling arch list -p myproj
+spooling arch show -p myproj
+spooling arch diff -p myproj                 # latest vs previous
+spooling arch export -p myproj --format svg -o arch.svg   # dot|svg|png|jpg
+```
+
+`export` renders with Graphviz (`dot` must be installed). For cloud-provider icons use `pip install "spooling[arch]"` (mingrammer/diagrams). MCP tools `get_architecture` / `record_architecture` / `diff_architecture` let connected agents read/update the diagram mid-session. Cloud (app.spooling.ai) stores & visualizes synced versions.
+
 ### `spooling session`
 
 List sessions and read one back by id.
