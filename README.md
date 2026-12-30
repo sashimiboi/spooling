@@ -389,16 +389,6 @@ spooling cost recalc --session <id> --apply     # Reprice one session
 spooling cost recalc --provider cursor --apply  # Reprice all sessions for a provider
 ```
 
-### `spooling eval`
-
-Run LLM-as-judge rubrics against your session traces.
-
-```bash
-spooling eval list                              # List all configured rubrics
-spooling eval run --rubric <id> --trace <id>    # Score one trace
-spooling eval run --rubric <id> --days 7        # Batch-score traces from the last 7 days
-```
-
 ### `spooling experiment`
 
 Create and run experiments — a set of test cases evaluated by one or more LLM judges (Pydantic Evals).
@@ -639,14 +629,14 @@ Or register it with an MCP client's config file.
 | Tool | Purpose |
 |------|---------|
 | `list_traces` | Recent Spooling traces, filterable by provider/project |
-| `get_trace` | Full detail for one trace: header, spans, eval scores |
+| `get_trace` | Full detail for one trace: header and spans |
 | `search_sessions` | Semantic search over embedded session chunks. Results include `session_id`; a session id in the query matches that session first |
 | `get_session` | Full detail for one session by id or unique prefix, including the conversation text (`include_messages`, `max_messages`, `max_chars`) |
 | `get_stats` | Top-line stats: traces, tokens, cost, errors |
 | `get_top_vendors` | Most-used external vendors by tool-call count |
-| `list_evals` | Recent eval runs, optionally filtered by rubric |
-| `list_rubrics` | All configured eval rubrics (LLM judges + function rubrics) |
-| `run_eval` | Run a rubric against a trace and persist the result |
+| `get_architecture` | Latest (or specific) versioned architecture graph + DOT for a project |
+| `record_architecture` | Record a new versioned architecture snapshot for a project |
+| `diff_architecture` | Diff the latest architecture against a previous version |
 
 ### Stdio (legacy clients)
 

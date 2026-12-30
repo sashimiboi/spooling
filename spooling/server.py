@@ -343,7 +343,7 @@ async def api_delete_provider(provider_id: str):
     return {"status": "disconnected"}
 
 
-# --- Traces / Spans / Evals ---
+# --- Traces / Spans ---
 
 @app.get("/api/traces")
 async def api_traces(
@@ -427,13 +427,6 @@ async def api_trace_detail(trace_id: str):
         (trace_id,),
     ).fetchall()
 
-    evals = conn.execute(
-        """SELECT e.id, e.rubric_id, r.name AS rubric_name, e.span_id, e.score,
-                  e.passed, e.label, e.rationale, e.run_at
-           FROM evals e LEFT JOIN eval_rubrics r ON r.id = e.rubric_id
-           WHERE e.trace_id = %s ORDER BY e.run_at DESC""",
-        (trace_id,),
-    ).fetchall()
     conn.close()
 
     trace_dict = dict(trace)
@@ -453,7 +446,6 @@ async def api_trace_detail(trace_id: str):
     return {
         "trace": trace_dict,
         "spans": [dict(s) for s in spans],
-        "evals": [dict(e) for e in evals],
     }
 
 
@@ -545,114 +537,17 @@ async def api_span_detail(span_id: str):
         "SELECT name, timestamp, attrs FROM span_events WHERE span_id = %s ORDER BY timestamp",
         (span_id,),
     ).fetchall()
-    evals = conn.execute(
-        """SELECT e.id, e.rubric_id, r.name AS rubric_name, e.score, e.passed,
-                  e.label, e.rationale, e.run_at
-           FROM evals e LEFT JOIN eval_rubrics r ON r.id = e.rubric_id
-           WHERE e.span_id = %s ORDER BY e.run_at DESC""",
-        (span_id,),
-    ).fetchall()
     conn.close()
     return {
         "span": dict(span),
         "events": [dict(e) for e in events],
-        "evals": [dict(e) for e in evals],
-    }
-
-
-@app.get("/api/evals/rubrics")
-async def api_eval_rubrics():
-    conn = get_connection()
-    rows = conn.execute(
-        "SELECT id, name, description, kind, target_kind, config FROM eval_rubrics ORDER BY id"
-    ).fetchall()
-    conn.close()
-    return [dict(r) for r in rows]
-
-
-@app.get("/api/evals")
-async def api_evals(
-    limit: int = Query(default=500, le=10000),
-    offset: int = Query(default=0, ge=0),
-    rubric: str | None = Query(default=None),
-    trace_id: str | None = Query(default=None),
-    session_id: str | None = Query(default=None),
-    provider: str | None = Query(default=None),
-    passed: str | None = Query(default=None),  # "true" | "false" | "null"
-    search: str | None = Query(default=None),
-    since_days: int | None = Query(default=None),
-):
-    """List eval runs with filters. Joins traces so each row carries the
-    session_id, provider_id and project it graded, and returns a total
-    count so the GUI can paginate/display 'X of Y'."""
-    conn = get_connection()
-    clauses: list[str] = []
-    params: list = []
-    if rubric:
-        clauses.append("e.rubric_id = %s")
-        params.append(rubric)
-    if trace_id:
-        clauses.append("e.trace_id = %s")
-        params.append(trace_id)
-    if session_id:
-        clauses.append("t.session_id = %s")
-        params.append(session_id)
-    if provider:
-        clauses.append("t.provider_id = %s")
-        params.append(provider)
-    if passed == "true":
-        clauses.append("e.passed IS TRUE")
-    elif passed == "false":
-        clauses.append("e.passed IS FALSE")
-    elif passed == "null":
-        clauses.append("e.passed IS NULL")
-    if since_days:
-        from datetime import datetime, timedelta, timezone
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=since_days)).isoformat()
-        clauses.append("e.run_at >= %s")
-        params.append(cutoff)
-    if search:
-        like = f"%{search}%"
-        clauses.append(
-            "(e.trace_id LIKE %s OR t.session_id LIKE %s OR t.project LIKE %s OR e.label LIKE %s OR e.rationale LIKE %s)"
-        )
-        params.extend([like, like, like, like, like])
-    where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
-
-    total_row = conn.execute(
-        f"""SELECT COUNT(*) AS n
-            FROM evals e
-            LEFT JOIN traces t ON t.id = e.trace_id
-            {where}""",
-        tuple(params),
-    ).fetchone()
-    total = int((total_row or {}).get("n") or 0)
-
-    rows = conn.execute(
-        f"""SELECT e.id, e.rubric_id, r.name AS rubric_name, e.trace_id, e.span_id,
-                   e.score, e.passed, e.label, e.rationale, e.run_at,
-                   e.judge_model,
-                   t.session_id, t.provider_id, t.project, t.title AS trace_title
-            FROM evals e
-            LEFT JOIN eval_rubrics r ON r.id = e.rubric_id
-            LEFT JOIN traces t ON t.id = e.trace_id
-            {where}
-            ORDER BY e.run_at DESC LIMIT %s OFFSET %s""",
-        tuple(params + [limit, offset]),
-    ).fetchall()
-    conn.close()
-    return {
-        "total": total,
-        "offset": offset,
-        "limit": limit,
-        "rows": [dict(r) for r in rows],
     }
 
 
 class SpanIn(BaseModel):
     id: str | None = None
     parent_id: str | None = None
-    kind: str  # session|agent|tool|llm_call|eval|step
+    kind: str  # session|agent|tool|llm_call|step
     name: str
     status: str = "ok"
     started_at: datetime | None = None
@@ -850,28 +745,6 @@ async def api_traces_ingest(body: TraceIngest):
     }
 
 
-class EvalRunRequest(BaseModel):
-    rubric_id: str
-    trace_id: str | None = None
-    span_id: str | None = None
-    days: int | None = None
-
-
-@app.post("/api/evals/run")
-async def api_eval_run(body: EvalRunRequest):
-    from spooling.evals import run_rubric, run_rubric_bulk
-    from datetime import datetime, timezone, timedelta
-
-    if body.trace_id:
-        eval_id = run_rubric(body.rubric_id, body.trace_id, body.span_id)
-        return {"status": "ok" if eval_id else "skipped", "eval_id": eval_id}
-
-    since = None
-    if body.days:
-        since = datetime.now(timezone.utc) - timedelta(days=body.days)
-    return run_rubric_bulk(body.rubric_id, since=since)
-
-
 @app.get("/api/observability/summary")
 async def api_observability_summary(provider: str | None = Query(default=None)):
     """Top-line observability stats for the dashboard."""
@@ -1036,7 +909,6 @@ async def api_delete_chat_session(session_id: str):
 class SettingsUpdate(BaseModel):
     provider: str | None = None
     model: str | None = None
-    judge_model: str | None = None
     anthropic_api_key: str | None = None
     ollama_url: str | None = None
     openai_base_url: str | None = None
@@ -1088,8 +960,6 @@ async def api_update_settings(body: SettingsUpdate):
         config["provider"] = body.provider
     if body.model is not None:
         config["model"] = body.model
-    if body.judge_model is not None:
-        config["judge_model"] = body.judge_model
     if body.anthropic_api_key is not None:
         config["anthropic_api_key"] = body.anthropic_api_key
     if body.ollama_url is not None:
@@ -1111,7 +981,7 @@ async def api_update_settings(body: SettingsUpdate):
 
 @app.get("/api/settings/agents")
 async def api_settings_agents():
-    """Aggregate status of all three spool agents (chat, judge, mcp)."""
+    """Aggregate status of the spool agents (chat, mcp)."""
     import httpx as _httpx
     import os as _os
 
@@ -1126,7 +996,7 @@ async def api_settings_agents():
     openai_base_url = cfg.get("openai_base_url", "").rstrip("/")
     openai_api_key = cfg.get("openai_api_key", "")
 
-    # Probe Ollama once for both chat (if ollama) and judge.
+    # Probe Ollama for chat (if ollama).
     ollama_status = "disconnected"
     ollama_models: list[str] = []
     try:
@@ -1163,32 +1033,13 @@ async def api_settings_agents():
         "endpoint": "/chat",
     }
 
-    # Judge agent — reads from spooling.evals defaults
-    judge_model = cfg.get("judge_model") or _os.getenv("SPOOLING_JUDGE_MODEL", "qwen2.5:7b")
-    judge_connected = ollama_status == "connected" and judge_model in ollama_models
-    judge_agent = {
-        "name": "Eval Judge",
-        "role": "judge",
-        "provider": "ollama",
-        "model": judge_model,
-        "connected": judge_connected,
-        "ollama_url": ollama_url,
-        "purpose": "Backs every LLM-as-judge rubric (helpfulness, coherence, tool selection, etc.). Needs a model with reliable structured output.",
-        "endpoint": "/evals",
-        "note": None if judge_connected else (
-            f"Pull the judge model: ollama pull {judge_model}"
-            if ollama_status == "connected"
-            else "Ollama not running. Start it with 'ollama serve'."
-        ),
-    }
-
     # MCP server — streamable-HTTP at http://127.0.0.1:3004/mcp
     from spooling.mcp_server import MCP_HOST, MCP_PORT, MCP_URL
     import socket as _socket
 
     mcp_tools = [
         "list_traces", "get_trace", "search_sessions", "get_stats",
-        "get_top_vendors", "list_evals", "list_rubrics", "run_eval",
+        "get_top_vendors", "get_architecture", "record_architecture", "diff_architecture",
     ]
 
     mcp_connected = False
@@ -1212,7 +1063,6 @@ async def api_settings_agents():
 
     return {
         "chat": chat_agent,
-        "judge": judge_agent,
         "mcp": mcp_agent,
         "ollama": {
             "status": ollama_status,

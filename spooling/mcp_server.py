@@ -1,6 +1,6 @@
 """Spooling MCP server.
 
-Exposes Spooling's trace, span, eval, and stats data over the Model Context
+Exposes Spooling's trace, span, architecture, and stats data over the Model Context
 Protocol so any MCP-compatible agent (Codex, Cursor, etc.) can
 query it as a source of context. Defaults to streamable-HTTP transport on
 http://127.0.0.1:3004/mcp so web-based and remote agents can connect; stdio
@@ -13,8 +13,9 @@ Tools exposed:
   - get_session(session_id, include_messages)
   - get_stats()
   - get_top_vendors()
-  - list_evals(rubric_id, limit)
-  - run_eval(rubric_id, trace_id)
+  - get_architecture(project, version_id)
+  - record_architecture(project, nodes, edges, provider)
+  - diff_architecture(project, since_version)
 
 When the local DB returns no results, the server automatically falls back
 to the Spooling Cloud API (if configured via ``spooling cloud login``), so
@@ -327,7 +328,7 @@ def list_traces(
 
 @mcp.tool()
 def get_trace(trace_id: str) -> dict:
-    """Full detail for one trace: header row, span tree (flattened), and eval scores.
+    """Full detail for one trace: header row and span tree (flattened).
 
     Args:
         trace_id: The id from list_traces (looks like `trace-<session-uuid>`).
@@ -347,20 +348,12 @@ def get_trace(trace_id: str) -> dict:
             (trace_id,),
         ).fetchall()
 
-        evals = conn.execute(
-            """SELECT e.rubric_id, r.name AS rubric_name, e.score, e.passed,
-                      e.label, e.rationale, e.run_at
-               FROM evals e LEFT JOIN eval_rubrics r ON r.id = e.rubric_id
-               WHERE e.trace_id = %s ORDER BY e.run_at DESC""",
-            (trace_id,),
-        ).fetchall()
     finally:
         conn.close()
 
     return {
         "trace": _row(trace),
         "spans": _rows(spans),
-        "evals": _rows(evals),
     }
 
 
@@ -600,82 +593,6 @@ def get_top_vendors(limit: int = 20) -> list[dict]:
     finally:
         conn.close()
     return _rows(rows)
-
-
-@mcp.tool()
-def list_evals(
-    rubric_id: Optional[str] = None,
-    limit: int = 50,
-) -> list[dict]:
-    """Recent eval runs. Optionally filter by rubric id.
-
-    Args:
-        rubric_id: e.g. "helpfulness", "tool-error-rate".
-        limit: Max rows (default 50, capped at 200).
-    """
-    limit = max(1, min(limit, 200))
-    conn = get_connection()
-    try:
-        if rubric_id:
-            rows = conn.execute(
-                """SELECT e.id, e.rubric_id, r.name AS rubric_name, e.trace_id,
-                          e.score, e.passed, e.label, e.rationale, e.run_at
-                   FROM evals e LEFT JOIN eval_rubrics r ON r.id = e.rubric_id
-                   WHERE e.rubric_id = %s ORDER BY e.run_at DESC LIMIT %s""",
-                (rubric_id, limit),
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                """SELECT e.id, e.rubric_id, r.name AS rubric_name, e.trace_id,
-                          e.score, e.passed, e.label, e.rationale, e.run_at
-                   FROM evals e LEFT JOIN eval_rubrics r ON r.id = e.rubric_id
-                   ORDER BY e.run_at DESC LIMIT %s""",
-                (limit,),
-            ).fetchall()
-    finally:
-        conn.close()
-    return _rows(rows)
-
-
-@mcp.tool()
-def list_rubrics() -> list[dict]:
-    """All configured eval rubrics (LLM judges + function rubrics)."""
-    conn = get_connection()
-    try:
-        rows = conn.execute(
-            """SELECT id, name, description, kind, target_kind,
-                      evaluator_type, rubric_text, is_default
-               FROM eval_rubrics ORDER BY id"""
-        ).fetchall()
-    finally:
-        conn.close()
-    return _rows(rows)
-
-
-@mcp.tool()
-def run_eval(rubric_id: str, trace_id: str) -> dict:
-    """Run a rubric against a single trace and persist the result.
-
-    Args:
-        rubric_id: From list_rubrics().
-        trace_id: From list_traces() or get_trace().
-    """
-    from spooling.evals import run_rubric
-
-    eid = run_rubric(rubric_id, trace_id)
-    if eid is None:
-        return {"status": "skipped", "rubric_id": rubric_id, "trace_id": trace_id}
-
-    conn = get_connection()
-    try:
-        row = conn.execute(
-            """SELECT id, score, passed, label, rationale, judge_model
-               FROM evals WHERE id = %s""",
-            (eid,),
-        ).fetchone()
-    finally:
-        conn.close()
-    return {"status": "ok", "rubric_id": rubric_id, "trace_id": trace_id, "result": _row(row)}
 
 
 # --- auth middleware --------------------------------------------------------

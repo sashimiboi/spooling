@@ -358,56 +358,6 @@ def stats(week, days, cloud_mode):
         console.print(table)
 
 
-@cli.group()
-def eval():
-    """Run eval rubrics over traces/spans."""
-    pass
-
-
-@eval.command("list")
-def eval_list():
-    """List all eval rubrics."""
-    from spooling.db import get_connection
-    conn = get_connection()
-    rows = conn.execute(
-        "SELECT id, name, kind, target_kind, description FROM eval_rubrics ORDER BY id"
-    ).fetchall()
-    conn.close()
-    table = Table(title="Eval Rubrics")
-    table.add_column("ID", style="cyan")
-    table.add_column("Name")
-    table.add_column("Kind")
-    table.add_column("Target")
-    table.add_column("Description", style="dim")
-    for r in rows:
-        table.add_row(r["id"], r["name"], r["kind"], r["target_kind"], r["description"] or "")
-    console.print(table)
-
-
-@eval.command("run")
-@click.option("--rubric", required=True, help="Rubric id")
-@click.option("--trace", default=None, help="Run against a single trace id")
-@click.option("--days", default=None, type=int, help="Run against all traces from the last N days")
-def eval_run(rubric, trace, days):
-    """Run a rubric against one trace or a batch."""
-    from spooling.evals import run_rubric, run_rubric_bulk
-    from datetime import datetime, timezone, timedelta
-
-    if trace:
-        result = run_rubric(rubric, trace)
-        if result is None:
-            console.print(f"[yellow]No eval recorded for {trace}[/yellow]")
-        else:
-            console.print(f"[green]Eval {result} recorded for {trace}[/green]")
-        return
-
-    since = None
-    if days:
-        since = datetime.now(timezone.utc) - timedelta(days=days)
-    result = run_rubric_bulk(rubric, since=since)
-    console.print(result)
-
-
 @cli.command()
 @click.option("--host", default=None, help="Host to bind to")
 @click.option("--port", default=None, type=int, help="Port to bind to")
@@ -1084,9 +1034,8 @@ def _check_ollama_preflight() -> None:
     """Ping Ollama at the configured URL and warn if it's down.
 
     Non-blocking: Spooling still starts because the user may have switched
-    the chat agent to Anthropic, and LLM-judge evals are opt-in. The
-    warning makes it obvious why evals/chat would fail with "All
-    connection attempts failed" otherwise.
+    the chat agent to Anthropic. The warning makes it obvious why chat would
+    fail with "All connection attempts failed" otherwise.
     """
     import urllib.request
     import urllib.error
@@ -1113,7 +1062,7 @@ def _check_ollama_preflight() -> None:
             f"[yellow]  ! Ollama is not reachable at {ollama_url}.[/yellow]"
         )
         console.print(
-            "[dim]    Chat and LLM-judge evals will fail until you run:[/dim] "
+            "[dim]    Chat will fail until you run:[/dim] "
             "[bold]ollama serve[/bold]"
         )
 

@@ -171,38 +171,6 @@ CREATE TABLE IF NOT EXISTS span_events (
 
 CREATE INDEX IF NOT EXISTS idx_span_events_span ON span_events(span_id);
 
-CREATE TABLE IF NOT EXISTS eval_rubrics (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    kind TEXT,
-    target_kind TEXT,
-    description TEXT,
-    evaluator_type TEXT,
-    rubric_text TEXT,
-    model_id TEXT,
-    is_default INTEGER DEFAULT 0,
-    config TEXT DEFAULT '{}'
-);
-
-CREATE TABLE IF NOT EXISTS evals (
-    id TEXT PRIMARY KEY,
-    rubric_id TEXT REFERENCES eval_rubrics(id) ON DELETE SET NULL,
-    trace_id TEXT REFERENCES traces(id) ON DELETE CASCADE,
-    span_id TEXT,
-    score REAL,
-    passed INTEGER,
-    label TEXT,
-    rationale TEXT,
-    judge_model TEXT,
-    judge_cost_usd REAL DEFAULT 0,
-    attrs TEXT DEFAULT '{}',
-    run_at TEXT DEFAULT (datetime('now'))
-);
-
-CREATE INDEX IF NOT EXISTS idx_evals_trace ON evals(trace_id);
-CREATE INDEX IF NOT EXISTS idx_evals_rubric ON evals(rubric_id);
-CREATE INDEX IF NOT EXISTS idx_evals_run_at ON evals(run_at);
-
 -- Architecture: versioned, session-linked project architecture graphs.
 -- graph_json is the canonical normalized model; dot is a rendered projection.
 CREATE TABLE IF NOT EXISTS architecture_versions (

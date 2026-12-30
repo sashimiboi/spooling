@@ -170,7 +170,7 @@ def _store_trace(conn, trace: Trace):
     """Persist a Trace + its spans + span_events.
 
     Idempotent on trace_id: we DELETE existing spans/events for this trace
-    (FK CASCADE handles span_events + evals rows), then re-insert. The
+    (FK CASCADE handles span_events rows), then re-insert. The
     traces row is upserted so aggregate metrics stay fresh.
     """
     if trace is None or not trace.spans:
@@ -178,7 +178,7 @@ def _store_trace(conn, trace: Trace):
 
     m = compute_trace_metrics(trace)
 
-    # Delete existing spans (cascades to span_events and evals).
+    # Delete existing spans (cascades to span_events).
     conn.execute("DELETE FROM spans WHERE trace_id = %s", (trace.id,))
 
     # Upsert the trace row.

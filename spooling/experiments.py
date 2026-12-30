@@ -21,12 +21,80 @@ CLI:
 from __future__ import annotations
 
 import json
+import os
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
 from spooling.db import get_connection
+
+DEFAULT_OLLAMA_HOST = os.environ.get("SPOOLING_OLLAMA_HOST", "http://localhost:11434")
+DEFAULT_JUDGE_MODEL = os.environ.get("SPOOLING_JUDGE_MODEL", "qwen2.5:7b")
+DEFAULT_OUTPUT_RUBRIC = (
+    "Pass if the output directly and correctly addresses the user's request. "
+    "Score 0-1 based on accuracy and completeness."
+)
+
+
+def _judge_config() -> dict:
+    try:
+        conn = get_connection()
+        row = conn.execute(
+            "SELECT config FROM providers WHERE id = 'spooling-agent'"
+        ).fetchone()
+        conn.close()
+    except Exception:
+        row = None
+    cfg = (row or {}).get("config") if row else {}
+    if isinstance(cfg, str):
+        try:
+            cfg = json.loads(cfg)
+        except Exception:
+            cfg = {}
+    return cfg or {}
+
+
+def _pick_judge_model(cfg: dict) -> str:
+    return (cfg or {}).get("judge_model") or DEFAULT_JUDGE_MODEL
+
+
+def _judge_provider(cfg: dict, model_id: str) -> str:
+    explicit = (cfg or {}).get("judge_provider")
+    if explicit in ("anthropic", "ollama"):
+        return explicit
+    key = (cfg or {}).get("anthropic_api_key") or os.getenv("ANTHROPIC_API_KEY")
+    if key and model_id.lower().startswith(("claude", "anthropic")):
+        return "anthropic"
+    return "ollama"
+
+
+def _make_judge_model(cfg: dict):
+    model_id = _pick_judge_model(cfg)
+    if _judge_provider(cfg, model_id) == "anthropic":
+        from pydantic_ai.models.anthropic import AnthropicModel
+        from pydantic_ai.providers.anthropic import AnthropicProvider
+
+        api_key = (cfg or {}).get("anthropic_api_key") or os.getenv("ANTHROPIC_API_KEY")
+        if not api_key:
+            raise RuntimeError("Anthropic judge selected but ANTHROPIC_API_KEY is not set.")
+        return AnthropicModel(model_id, provider=AnthropicProvider(api_key=api_key))
+
+    from pydantic_ai.models.ollama import OllamaModel
+    from pydantic_ai.providers.ollama import OllamaProvider
+
+    host = (cfg or {}).get("ollama_url") or DEFAULT_OLLAMA_HOST
+    base = host.rstrip("/")
+    if not base.endswith("/v1"):
+        base += "/v1"
+    return OllamaModel(model_id, provider=OllamaProvider(base_url=base))
+
+
+def _resolve_rubric(rubric: dict) -> tuple[str, bool]:
+    etype = (rubric.get("evaluator_type") or "").strip()
+    if etype in {"LLMJudge", "GEval", "OutputEvaluator", "TrajectoryEvaluator"}:
+        return (rubric.get("rubric_text") or DEFAULT_OUTPUT_RUBRIC, etype == "TrajectoryEvaluator")
+    raise ValueError(f"Unknown evaluator type: {etype!r}")
 
 
 @dataclass
@@ -111,8 +179,6 @@ def _build_judge(ev: dict):
     """Build a Pydantic Evals LLMJudge from an evaluator spec dict."""
     from pydantic_evals.evaluators import LLMJudge, OutputConfig
 
-    from spooling.evals import _judge_config, _make_judge_model, _resolve_rubric
-
     marker = {"evaluator_type": ev.get("type"), "rubric_text": ev.get("rubric")}
     rubric_text, _needs_trajectory = _resolve_rubric(marker)
     return LLMJudge(
@@ -144,8 +210,6 @@ def _build_cases(spec: ExperimentSpec, judge) -> list:
 def _plain_task_fn() -> Callable[[Any], str]:
     """Return a task function that runs a Pydantic AI agent per case."""
     from pydantic_ai import Agent
-
-    from spooling.evals import _judge_config, _make_judge_model
 
     agent = Agent(_make_judge_model(_judge_config()))
 
