@@ -189,7 +189,7 @@ spooling arch diff -p myproj                 # latest vs previous
 spooling arch export -p myproj --format svg -o arch.svg   # dot|svg|png|jpg
 ```
 
-`export` renders with Graphviz (`dot` must be installed). For cloud-provider icons use `pip install "spooling[arch]"` (mingrammer/diagrams). MCP tools `get_architecture` / `record_architecture` / `diff_architecture` let connected agents read/update the diagram mid-session. Cloud (app.spooling.ai) stores & visualizes synced versions.
+`export` renders with Graphviz (`dot` must be installed). For cloud-provider icons use `pip install "spooling[arch]"` (diagrams). MCP tools `get_architecture` / `record_architecture` / `diff_architecture` let connected agents read/update the diagram mid-session. Cloud (app.spooling.ai) stores & visualizes versions in the Architecture Studio and exposes the same tools via hosted MCP.
 
 ### `spooling session`
 
@@ -637,6 +637,8 @@ Or register it with an MCP client's config file.
 | `get_architecture` | Latest (or specific) versioned architecture graph + DOT for a project |
 | `record_architecture` | Record a new versioned architecture snapshot for a project |
 | `diff_architecture` | Diff the latest architecture against a previous version |
+
+Hosted MCP (`https://app.spooling.ai/api/v1/spooling/mcp`) also exposes `list_architectures`, `get_architecture`, and `record_architecture` for workspace architecture versions.
 
 ### Stdio (legacy clients)
 
